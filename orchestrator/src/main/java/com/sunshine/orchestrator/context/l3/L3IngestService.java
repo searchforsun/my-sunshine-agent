@@ -147,6 +147,26 @@ public class L3IngestService {
     }
 
     /**
+     * 分叉拷贝专用：批量重挂 body 原文层（新会话 id + 新 msgId），供分支 session_search scope=session 命中继承历史。
+     * chat 场景 body 层 v28 起已退役，直接跳过；语义段由分支后续轮末写路径自然再生。
+     */
+    public void ingestForkBatch(String userId, String tenantId, String convId, List<ForkBody> bodies) {
+        if (!contextProperties.isEnabled() || bodies == null || bodies.isEmpty()) {
+            return;
+        }
+        for (ForkBody body : bodies) {
+            if (body == null || "chat".equals(body.scene())) {
+                continue;
+            }
+            upsertBody(userId, tenantId, convId, body.msgId(), body.content(), body.createdAtMs(), body.scene());
+        }
+    }
+
+    /** 分叉 body 行：新 msgId + 正文 + 时间戳 + 会话 scene（chat|task）。 */
+    public record ForkBody(String msgId, String content, long createdAtMs, String scene) {
+    }
+
+    /**
      * flush：per-pair 置信门禁（v26.2）——提取器判定某轮 abstain → 该轮 body 原文 + semantic 段均跳过；
      * 重要轮 → body 原文（真实 msgId，可去重/删除）+ 语义段（sem: 合成 id）双写。
      */
