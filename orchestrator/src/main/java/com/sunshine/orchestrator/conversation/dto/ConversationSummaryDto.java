@@ -22,6 +22,7 @@ public class ConversationSummaryDto {
     private String kind;
     private String workspaceId;
     private String checkoutPath;
+    private String forkedFromConvId;
 
     public static ConversationSummaryDto from(ChatConversationEntity conv) {
         return ConversationSummaryDto.builder()
@@ -36,6 +37,7 @@ public class ConversationSummaryDto {
                 .kind(conv.getKind())
                 .workspaceId(conv.getWorkspaceId())
                 .checkoutPath(conv.getCheckoutPath())
+                .forkedFromConvId(conv.getForkedFromConvId())
                 .build();
     }
 }

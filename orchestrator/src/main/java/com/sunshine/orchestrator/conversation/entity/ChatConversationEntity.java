@@ -61,4 +61,12 @@ public class ChatConversationEntity {
     /** 会话思考深度（minimal|low|medium|high；空则用注册表 request_extras 缺省） */
     @Column(name = "reasoning_effort", length = 16)
     private String reasoningEffort;
+
+    /** 分叉源会话 id（信息性，无外键；父会话删除不影响分支） */
+    @Column(name = "forked_from_conv_id", length = 64)
+    private String forkedFromConvId;
+
+    /** 分叉点源消息 id */
+    @Column(name = "forked_from_msg_id", length = 64)
+    private String forkedFromMsgId;
 }
