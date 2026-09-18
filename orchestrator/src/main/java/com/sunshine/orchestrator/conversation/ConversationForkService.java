@@ -16,6 +16,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 import java.time.Instant;
@@ -77,19 +79,43 @@ public class ConversationForkService {
         conversationRepo.save(fork);
         messageRepo.saveAll(copies);
 
-        inheritL1(sourceConvId, forkConvId, userId, tenantId, idMap);
-        inheritL3(userId, tenantId, forkConvId, prefix, idMap, source.getKind());
-        inheritTaskBoard(sourceConvId, forkConvId, userId, tenantId, idMap);
-
         if (TASK_KIND.equals(source.getKind())) {
             String checkoutPath = forkBranchResolver.resolve(
                     source.getWorkspaceId(), source.getCheckoutPath(), userId, tenantId, forkConvId);
             fork.setCheckoutPath(checkoutPath);
             conversationRepo.save(fork);
         }
+
+        scheduleDerivedInheritance(source, prefix, idMap, forkConvId, userId, tenantId);
         log.info("[Fork] {} -> {} anchor={} messages={} kind={}",
                 sourceConvId, forkConvId, messageId, copies.size(), source.getKind());
         return fork;
+    }
+
+    /**
+     * 派生状态继承（L1 / L3 / task_board）注册为核心事务提交后执行，不参与核心事务：
+     * 派生写库失败不得把核心事务标记为 rollback-only（否则 commit 抛 UnexpectedRollbackException
+     * 会让整个分叉失败），且 L3 的阻塞检索调用不再占用数据库事务。
+     * 无事务同步时（本方法被直接调用）同步执行，继承语义一致。
+     */
+    private void scheduleDerivedInheritance(ChatConversationEntity source, List<ChatMessageEntity> prefix,
+                                            Map<String, String> idMap, String forkConvId,
+                                            String userId, String tenantId) {
+        Runnable inheritance = () -> {
+            inheritL1(source.getId(), forkConvId, userId, tenantId, idMap);
+            inheritL3(userId, tenantId, forkConvId, prefix, idMap, source.getKind());
+            inheritTaskBoard(source.getId(), forkConvId, userId, tenantId, idMap);
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    inheritance.run();
+                }
+            });
+            return;
+        }
+        inheritance.run();
     }
 
     private ChatMessageEntity requireAnchor(String sourceConvId, String messageId) {

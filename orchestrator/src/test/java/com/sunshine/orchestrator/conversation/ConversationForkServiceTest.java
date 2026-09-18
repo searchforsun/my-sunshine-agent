@@ -19,6 +19,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Instant;
 import java.util.List;
@@ -31,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -180,6 +183,56 @@ class ConversationForkServiceTest {
         assertThat(midCaptor.getValue().values()).containsExactly("摘要1");
         assertThat(foldedCaptor.getValue()).hasSize(1);
         assertThat(farCaptor.getValue()).isEmpty();
+    }
+
+    @Test
+    void derivedInheritance_deferredUntilAfterCommit() {
+        when(conversationService.getOwned(SRC, "u1", "default")).thenReturn(conv("task"));
+        when(messageRepo.findById("m1")).thenReturn(Optional.of(msg("m1", 1, "user", "completed")));
+        when(messageRepo.findByConversationIdOrderBySeqAsc(SRC)).thenReturn(List.of(msg("m1", 1, "user", "completed")));
+        when(conversationRepo.findByUserIdAndTenantIdAndTitleStartingWith(anyString(), anyString(), anyString()))
+                .thenReturn(List.of());
+        ConversationContextL1Entity src = new ConversationContextL1Entity();
+        src.setConvId(SRC);
+        src.setNearN(2);
+        src.setMidN(2);
+        when(l1Store.find(SRC)).thenReturn(Optional.of(src));
+        when(l1Store.parseMidAnswers(src)).thenReturn(Map.of("m1", "摘要1"));
+        when(l1Store.parseFarFoldedMsgIds(src)).thenReturn(Set.of("m1"));
+        when(l1Store.parseFarSummarizedMsgIds(src, Set.of("m1"))).thenReturn(Set.of("m1"));
+        when(l1Store.farSummaryOf(src)).thenReturn("历史摘要");
+
+        ChatConversationEntity fork;
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            fork = service.fork(SRC, "m1", "u1", "default");
+
+            // 核心事务提交前派生状态不得落库：继承写失败会污染核心事务的提交结果
+            verify(l1Store, never()).find(anyString());
+            verify(l1Store, never()).upsert(anyString(), anyString(), anyString(), any(), any(),
+                    any(), any(), anyInt(), anyInt());
+            verify(l3IngestService, never()).ingestForkBatch(anyString(), anyString(), anyString(), any());
+            verify(taskBoardRepo, never()).findByConversationId(anyString());
+
+            List<TransactionSynchronization> synchronizations = TransactionSynchronizationManager.getSynchronizations();
+            assertThat(synchronizations).hasSize(1);
+            synchronizations.forEach(TransactionSynchronization::afterCommit);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        verify(l1Store).find(SRC);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, String>> midCaptor = ArgumentCaptor.forClass(Map.class);
+        ArgumentCaptor<String> farCaptor = ArgumentCaptor.forClass(String.class);
+        verify(l1Store).upsert(anyString(), anyString(), eq(fork.getId()), midCaptor.capture(),
+                farCaptor.capture(), any(), any(), anyInt(), anyInt());
+        assertThat(midCaptor.getValue()).hasSize(1);
+        assertThat(midCaptor.getValue()).doesNotContainKey("m1");
+        assertThat(midCaptor.getValue().values()).containsExactly("摘要1");
+        assertThat(farCaptor.getValue()).isEqualTo("历史摘要");
+        verify(l3IngestService).ingestForkBatch(anyString(), anyString(), eq(fork.getId()), any());
+        verify(taskBoardRepo).findByConversationId(SRC);
     }
 
     @Test
