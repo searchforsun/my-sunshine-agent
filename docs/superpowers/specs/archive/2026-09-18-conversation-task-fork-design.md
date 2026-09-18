@@ -97,13 +97,15 @@ POST /conversations/{id}/fork        （ConversationController，ReactiveBlockin
 → 400 FORK_NOT_ALLOWED（messageId 缺失/空白/非字符串 / 消息不存在 / status != completed / 不属于该会话 / 开关关闭）
 ```
 
-校验链（复用 `getOwned` 归属校验）：会话归属 → messageId 为字符串 → 消息 ∈ 会话 → `status == completed` → Nacos `agent.fork.enabled`。
+校验链：Controller 先要求 messageId 为非空白字符串（失败→400 `orch_fork_not_allowed`）→ service 依次判 Nacos `agent.fork.enabled`（关→400）、`getOwned` 会话归属（失败→404 `orch_conversation_not_found`）、`requireAnchor` 消息 ∈ 会话且 `status == completed`（失败→400）。
 
-### 4.2 主流程（核心物化单事务 + 派生继承独立事务）
+### 4.2 主流程（事务外构造 → 核心物化单事务 → 派生继承逐块降级）
 
 ```
-核心物化（ForkMaterializer，单事务一次提交）：
+ConversationForkService.fork（非事务，事务外构造）：
 1. 读源消息 seq <= fork点.seq（orderBySeqAsc 截断）→ 构建 oldId → newId 映射
+
+核心物化（ForkMaterializer，单事务一次提交）：
 2. 插入新 conversation 行（§2.2 继承字段 + fork 元数据）
 3. 批量插入消息拷贝行：新 UUID id、seq 原值、origin_msg_id = 源 id，
    content/reasoning/steps/content_blocks/usage_json/routing_*/execution_preference 原样复制
@@ -112,10 +114,10 @@ POST /conversations/{id}/fork        （ConversationController，ReactiveBlockin
 
 会话行 + 消息拷贝 + task checkoutPath 绑定原子一致；任一步失败（DB 错误 / worktree 建不出）分叉整体失败。
 
-派生状态继承在核心物化提交**之后**逐块执行，每块独立事务（`ForkStateInheritor`）：
-- L1 派生行（§4.3）
-- L3 body 批量重挂（§4.4）
-- task_board 快照拷贝（§4.5）
+派生状态继承在核心物化提交**之后**逐块执行（`ForkStateInheritor`）：
+- L1 派生行（§4.3）——`@Transactional`，独立提交
+- L3 body 批量重挂（§4.4）——只写检索索引，无 DB 事务
+- task_board 快照拷贝（§4.5）——`@Transactional`，独立提交
 
 单块失败只 warn 日志降级、不影响其余块与核心结果：派生状态属增强能力，缺失只降上下文质量，不破坏正确性（L1 缺失走滑动窗基线、L3 缺失少召回、task_board 缺失看板为空）。
 
@@ -130,7 +132,7 @@ POST /conversations/{id}/fork        （ConversationController，ReactiveBlockin
 | `far_summary` | 当且仅当 `far_summarized_msg_ids`（存量行回退 `far_folded_msg_ids`）**全部 ⊆ 前缀**时继承原文；否则置空（far 摘要描述了不在分支内的内容） |
 | `near_n` / `mid_n` | 原样继承 |
 
-正确性说明：压缩点 P 语义 =「P 之前已折叠」。分叉点 seq ≥ P 时全部折叠消息在前缀内，far/mid/folded 完整继承、Near 起点语义不变；分叉点 < P 时按上表裁剪，分支 L1 退化为滑动窗/重新按需演进，等价于该分支从早期重新压缩。与 `ContextAssembler.partitionByPoint` 的 msgId 成员判断兼容（丢掉的 id 不参与分区）。
+正确性说明：压缩点 P 语义 =「P 之前已折叠」。分叉点 seq ≥ P 时全部折叠消息在前缀内，far/mid/folded 完整继承、Near 起点语义不变；分叉点 < P 时按上表裁剪，分支 L1 退化为滑动窗/重新按需演进，等价于该分支从早期重新压缩。与 `L1Compressor.partitionByPoint`（`ContextAssembler` 调用）的 msgId 成员判断兼容（丢掉的 id 不参与分区）。
 
 ### 4.4 L3 body 重挂（`L3IngestService` 新增批量入口，**仅 task**）
 
@@ -161,11 +163,11 @@ L3 body 原文层 v28 起**仅 task 落库**（chat 只保留 semantic 摘要层
 | 时间线重放（前端 hydrate） | 同上 | 零改动——前端读拷贝行即完整回放 |
 | L1 压缩点 / mid / far | `conversation_context_l1` | §4.3 重映射 + 前缀过滤 |
 | L2 KV Memory | `user_context_state`（user/workspace 维度） | **共享，不处理**（跨会话全局态） |
-| L3 向量材料 | L3 body/语义段 | §4.5 body 重挂 |
+| L3 向量材料 | L3 body/语义段 | §4.4 body 重挂 |
 | 路由 sticky（skill/agent seed） | `chat_message.routing_*` | 随行拷贝，`loadRoutingSeed` 零改动 |
 | ReAct checkpoint | Redis AgentState | **不继承**——分支首轮全新 ReAct；拷贝的 assistant 消息可走既有「无 checkpoint + injectedBlocks」重放续跑路径 |
-| task_board 审计 | `task_board` | §4.6 重映射拷贝 |
-| 沙箱文件态 | git worktree | §4.7 新分支（仅已提交状态） |
+| task_board 审计 | `task_board` | §4.5 重映射拷贝 |
+| 沙箱文件态 | git worktree | §4.6 新分支（仅已提交状态） |
 | 审计日志 | `chat_audit_log` | 不拷贝（历史审计留源会话；分支新审计从零开始） |
 | 用量日聚合 | `llm_usage_daily` | 不动（fork 非 LLM 调用，不产生重复计量；`usage_json` 快照随行拷贝仅作展示） |
 
@@ -189,7 +191,7 @@ agent:
 
 ## 7. 前端（sunshine-ui）
 
-1. **分叉入口**：`ChatView.vue` 消息 hover 操作区（复制按钮旁）对 `completed` 消息展示「分叉」按钮 → 确认 → `chatSessions.ts` 新增 `forkConversation(convId, messageId)` → 成功后切入新会话（侧栏刷新天然出现新会话）。
+1. **分叉入口**：`ChatView.vue` 消息 hover 操作区（复制按钮旁）对 assistant 且正文非空的 `completed` 消息展示「分叉」按钮（按钮位于 `canCopyAssistant(msg, idx)` 判定区内）→ 确认 → `chatSessions.ts` 新增 `forkConversation(convId, messageId)` → 成功后切入新会话（侧栏刷新天然出现新会话）。
 2. **分支标识**：会话头部对 `forkedFromConvId` 非空会话展示「分叉」标签（`ConversationSummaryDto` 已透出）；侧栏不加视觉区分（保持简洁）。
 3. 禁止冗余解释性文案；不新增本地步骤话术。
 
@@ -202,12 +204,12 @@ agent:
 | V1 | chat fork 基础 | 2 轮快聊 → fork 第 1 轮 assistant → 新会话消息数/seq/正文与源前缀一致，`origin_msg_id` 正确 |
 | V2 | 分支上下文衔接 | 分支内发第 2 轮提问（依赖第 1 轮内容）→ 回答命中继承上下文；源会话不受影响 |
 | V3 | L1 继承 | 分叉点 ≥ 压缩点：子 L1 行 far_summary/mid_answers/folded 与源一致且 key 已重映射；分叉点 < 压缩点：far_summary 为空、无悬空 id |
-| V4 | 校验拒绝 | messageId 缺失/空白/非字符串 / STREAMING 消息 / 跨会话 messageId / 消息不存在 / 开关关闭 → `FORK_NOT_ALLOWED` |
+| V4 | 校验拒绝 | messageId 缺失/空白/数字（BFF 协变为字符串→走消息不存在） / STREAMING 消息 / 跨会话 messageId / 消息不存在 / 开关关闭 → `FORK_NOT_ALLOWED` |
 | V5 | task fork 文件隔离 | task 会话内 exec 提交一个文件 → fork → 子 checkoutPath 指向新 worktree/新分支，文件可见；子内改动不回写源 checkout，源内新改动不进子 |
 | V6 | task_board 继承 | fast 轮产生 todo → fork → 分支内 TaskBoard 恢复可见；源继续演进互不干扰 |
 | V7 | 续跑兼容 | 分支内对拷贝的 interrupted assistant 消息触发续跑 → 走 injectedBlocks 重放路径正常完成 |
 
-单测：`ConversationForkServiceTest`（拷贝/重映射/前缀过滤/压缩点前后两分支/worktree 分支/校验拒绝/降级不阻断）+ `ConversationForkControllerTest` 适配。
+单测：`ConversationForkDtoTest`（DTO 字段透出）、`ConversationForkServiceTest`（拷贝/重映射/前缀过滤/压缩点前后两分支/worktree 分支/校验拒绝/降级不阻断）、`ConversationForkControllerTest`（messageId 类型与空白校验）、`ForkMaterializerTest`、`ForkStateInheritorTest`、`ForkBranchResolverTest`、`L3IngestForkBatchTest`。
 
 ---
 

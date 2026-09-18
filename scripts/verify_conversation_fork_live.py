@@ -9,7 +9,7 @@
      mid_answers/folded/summarized 全部重映射为子会话真实 id）/ 压缩点之前（far_summary 置空、
      无悬空 id）
   V4 校验拒绝：跨会话 messageId / 不存在 messageId / streaming 锚点 / 缺失 body / 空白 /
-     非字符串 messageId → HTTP 400 orch_fork_not_allowed
+     数字 messageId（BFF 协变为字符串→消息不存在）→ HTTP 400 orch_fork_not_allowed
   V5 task fork 文件态隔离：task 会话分叉后 checkoutPath 绑定独立 worktree（/workspace/wt-*）
   V6 task_board 继承：快照 message_id 落前缀内则拷贝（新 id + 重映射 + 同 revision/items/时间戳），
      前缀外不拷贝
@@ -43,6 +43,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections import deque
 from datetime import datetime
 from typing import Any
 
@@ -152,36 +153,21 @@ def setup_auth(kind: str = "chat", workspace_id: str | None = None) -> tuple[str
 
 
 def stream_chat(token: str, conversation_id: str, *, content: str | None = None,
-                resume_message_id: str | None = None, mode: str = "fast") -> str:
-    """POST /api/chat/stream 排空到终态；返回拼接正文（行为证据），不解析消息 id。"""
+                resume_message_id: str | None = None, mode: str = "fast") -> None:
+    """POST /api/chat/stream 并排空到终态；消息 id 与状态一律查详情，不从 SSE 解析。"""
     body: dict[str, Any] = {"conversationId": conversation_id}
     if resume_message_id:
         body["resumeMessageId"] = resume_message_id
     else:
         body["content"] = content
         body["executionMode"] = mode
-    parts: list[str] = []
     with requests.post(
         f"{GATEWAY_URL}/api/chat/stream",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         json=body, stream=True, timeout=TIMEOUT_SEC,
     ) as resp:
         resp.raise_for_status()
-        for line in resp.iter_lines(decode_unicode=True):
-            if not line or not line.startswith("data:"):
-                continue
-            payload = line[5:].strip()
-            if not payload or payload == "[DONE]":
-                continue
-            try:
-                event = json.loads(payload)
-            except json.JSONDecodeError:
-                continue
-            if event.get("type") in ("content", "message", "delta"):
-                text = event.get("text") or event.get("content")
-                if isinstance(text, str) and text.strip():
-                    parts.append(text)
-    return "".join(parts)
+        deque(resp.iter_lines(decode_unicode=True), maxlen=0)
 
 
 def fetch_conversation(token: str, conversation_id: str) -> dict:
@@ -261,6 +247,10 @@ def v1_chat_fork_basic() -> None:
     if not anchor:
         record("V1 chat fork 基础", False, "源会话无 assistant 消息，无法取分叉点")
         return
+    # 分叉要求锚点已落库 completed；SSE 流结束不代表异步终态写已完成，必须等状态观测到
+    if not wait_message_status(token, src, anchor["id"], "completed"):
+        record("V1 chat fork 基础", False, f"锚点未在超时内落库 completed: {anchor['id']}")
+        return
     prefix = [m for m in conversation_messages(src_conv) if (m.get("seq") or 0) <= (anchor.get("seq") or 0)]
 
     resp = post_fork(token, src, {"messageId": anchor["id"]})
@@ -293,6 +283,10 @@ def v2_branch_context_continuity() -> None:
     anchor = next((m for m in conversation_messages(src_conv) if m.get("role") == "assistant"), None)
     if not anchor:
         record("V2 分支上下文衔接", False, "源会话无 assistant 消息")
+        return
+    # 同上：锚点终态未落库时分叉会被 400 拒绝
+    if not wait_message_status(token, src, anchor["id"], "completed"):
+        record("V2 分支上下文衔接", False, f"锚点未在超时内落库 completed: {anchor['id']}")
         return
     before = len(conversation_messages(src_conv))
 
@@ -349,6 +343,10 @@ def v3_l1_inheritance() -> None:
         record("V3 L1 继承", False, f"源会话消息不足 4 条（实际 {len(msgs)}）")
         return
     m1, m2, m3, m4 = (msgs[i]["id"] for i in range(4))
+    # L1 行按真实消息 id 构造，且两次分叉都要求锚点终态已落库；先等最后一轮 completed
+    if not wait_message_status(token, src, m4, "completed"):
+        record("V3 L1 继承", False, f"源会话 m4 未在超时内落库 completed: {m4}")
+        return
     far_marker = f"FAR-{uuid.uuid4().hex[:8]}"
     mid_marker = f"MID-{uuid.uuid4().hex[:8]}"
     # 压缩点语义：folded/summarized = 已折叠进 far_summary 的前缀（m1..m3）；m4 为 live 轮次
@@ -364,6 +362,9 @@ def v3_l1_inheritance() -> None:
 
     after_ok = _fork_l1_case(token, src, m4, expected_summary=far_marker, expected_folded=3,
                              expected_mid_key=m4, mid_marker=mid_marker, label="压缩点之后 fork@m4")
+    if not wait_message_status(token, src, m1, "completed"):
+        record("V3 L1 继承", False, f"源会话 m1 未在超时内落库 completed: {m1}")
+        return
     before_ok = _fork_l1_case(token, src, m1, expected_summary="", expected_folded=1,
                               expected_mid_key=None, mid_marker=mid_marker, label="压缩点之前 fork@m1")
     record("V3 L1 继承", after_ok and before_ok, f"压缩点之后={after_ok} 压缩点之前={before_ok}")
@@ -381,19 +382,24 @@ def v4_rejections() -> None:
         assert_fork_rejected(token, src, {"messageId": "no-such-message-id"}, "不存在 messageId"),
         assert_fork_rejected(token, src, {}, "缺失 body"),
         assert_fork_rejected(token, src, {"messageId": "   "}, "空白 messageId"),
-        assert_fork_rejected(token, src, {"messageId": 123}, "非字符串 messageId"),
+        # BFF 的 ForkConversationRequest.messageId 是 String，Jackson 把数字协变为 "123"，
+        # 故这里走的是「消息不存在」分支，并非 orchestrator 的 instanceof String 守卫（那由单测覆盖）
+        assert_fork_rejected(token, src, {"messageId": 123}, "数字 messageId（BFF 协变为字符串→消息不存在）"),
     ]
     stream_conv = create_conversation(token, "chat")
     stream_chat(token, stream_conv, content="流式拒绝测试，只回答一句。")
     anchor = last_assistant(fetch_conversation(token, stream_conv))
     if anchor:
-        time.sleep(1.0)  # 等终态落库异步写收敛，避免 SQL 翻状态被回写覆盖
-        mysql_run(f"UPDATE chat_message SET status='streaming' WHERE id='{sql_escape(anchor['id'])}'")
-        cases.append(assert_fork_rejected(token, stream_conv, {"messageId": anchor["id"]}, "streaming 锚点"))
-        mysql_run(f"UPDATE chat_message SET status='completed' WHERE id='{sql_escape(anchor['id'])}'")
+        if not wait_message_status(token, stream_conv, anchor["id"], "completed"):
+            cases.append((False, f"streaming 锚点未在超时内落库 completed: {anchor['id']}"))
+        else:
+            # 终态已观测到，再翻 streaming 不会被后台 commitFinal 回写覆盖
+            mysql_run(f"UPDATE chat_message SET status='streaming' WHERE id='{sql_escape(anchor['id'])}'")
+            cases.append(assert_fork_rejected(token, stream_conv, {"messageId": anchor["id"]}, "streaming 锚点"))
+            mysql_run(f"UPDATE chat_message SET status='completed' WHERE id='{sql_escape(anchor['id'])}'")
 
     failed = [detail for ok, detail in cases if not ok]
-    record("V4 校验拒绝", not failed, "; ".join(failed) or "跨会话/不存在/缺失/空白/非字符串/streaming 全部 400")
+    record("V4 校验拒绝", not failed, "; ".join(failed) or "跨会话/不存在/缺失/空白/数字/streaming 全部 400")
 
 
 def v5_task_worktree_isolation() -> None:
@@ -407,6 +413,10 @@ def v5_task_worktree_isolation() -> None:
     anchor = last_assistant(conv)
     if not anchor:
         record("V5 task fork 文件态隔离", False, "task 会话无 assistant 消息")
+        return
+    # task 详情窗口仅 5 条，仍需先观测锚点终态，否则分叉被 400 拒绝
+    if not wait_message_status(token, src, anchor["id"], "completed"):
+        record("V5 task fork 文件态隔离", False, f"锚点未在超时内落库 completed: {anchor['id']}")
         return
     resp = post_fork(token, src, {"messageId": anchor["id"]})
     if resp.status_code != 200:
@@ -476,7 +486,10 @@ def v7_resume_in_branch() -> None:
     if not anchor:
         record("V7 分支内续跑兼容", False, "源会话无 assistant 消息")
         return
-    time.sleep(1.0)  # 等终态落库异步写收敛，避免 SQL 翻状态被回写覆盖
+    # 先观测 completed 再翻 interrupted，避免后台 commitFinal 把状态回写成 completed
+    if not wait_message_status(token, src, anchor["id"], "completed"):
+        record("V7 分支内续跑兼容", False, f"源 assistant 未在超时内落库 completed: {anchor['id']}")
+        return
     mysql_run(f"UPDATE chat_message SET status='interrupted' WHERE id='{sql_escape(anchor['id'])}'")
 
     resp = post_fork(token, src, {"messageId": anchor["id"]})
