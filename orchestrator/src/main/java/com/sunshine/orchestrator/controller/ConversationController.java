@@ -1,6 +1,7 @@
 package com.sunshine.orchestrator.controller;
 
 import com.sunshine.orchestrator.config.ReactiveBlocking;
+import com.sunshine.orchestrator.conversation.ConversationForkService;
 import com.sunshine.orchestrator.conversation.ConversationService;
 import com.sunshine.orchestrator.conversation.dto.ConversationDetailDto;
 import com.sunshine.orchestrator.conversation.dto.ConversationSearchDto;
@@ -28,6 +29,7 @@ import java.util.List;
 public class ConversationController {
 
     private final ConversationService conversationService;
+    private final ConversationForkService conversationForkService;
 
     @GetMapping("/conversations")
     public Mono<?> list(
@@ -111,6 +113,17 @@ public class ConversationController {
                     id, userId, tenantId, body.getCheckoutPath());
             return ConversationSummaryDto.from(conv);
         });
+    }
+
+    @PostMapping("/conversations/{id}/fork")
+    public Mono<ConversationSummaryDto> fork(
+            @PathVariable("id") String id,
+            @RequestBody(required = false) java.util.Map<String, Object> body,
+            @RequestHeader("x-user-id") String userId,
+            @RequestHeader(value = "x-tenant-id", defaultValue = "default") String tenantId) {
+        String messageId = body != null ? (String) body.get("messageId") : null;
+        return ReactiveBlocking.call(() -> ConversationSummaryDto.from(
+                conversationForkService.fork(id, messageId, userId, tenantId)));
     }
 
     @DeleteMapping("/conversations/{id}")

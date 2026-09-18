@@ -385,6 +385,9 @@ agent:
   resume:
     auto-on-reload: true
     max-resume-attempts: 3
+  fork:
+    # 会话/任务分叉（spec 2026-09-18-conversation-task-fork）；改后跑 scripts/sync_nacos.py 并重启 orchestrator
+    enabled: true
   grounding:
     enabled: true
     block-on-failure: true

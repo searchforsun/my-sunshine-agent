@@ -1,6 +1,7 @@
 package com.sunshine.bff.controller;
 
 import com.sunshine.bff.client.OrchestratorClient;
+import com.sunshine.bff.model.ForkConversationRequest;
 import com.sunshine.bff.model.UpdateCheckoutRequest;
 import com.sunshine.bff.model.UpdateTitleRequest;
 import lombok.RequiredArgsConstructor;
@@ -85,6 +86,15 @@ public class ConversationController {
             @RequestHeader("x-user-id") String userId,
             @RequestHeader(value = "x-tenant-id", defaultValue = "default") String tenantId) {
         return client.updateConversationCheckout(id, body, userId, tenantId);
+    }
+
+    @PostMapping("/api/conversations/{id}/fork")
+    public Mono<Map<String, Object>> fork(
+            @PathVariable String id,
+            @RequestBody ForkConversationRequest body,
+            @RequestHeader("x-user-id") String userId,
+            @RequestHeader(value = "x-tenant-id", defaultValue = "default") String tenantId) {
+        return client.forkConversation(id, body, userId, tenantId);
     }
 
     @DeleteMapping("/api/conversations/{id}")

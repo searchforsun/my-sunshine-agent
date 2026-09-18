@@ -1,6 +1,7 @@
 package com.sunshine.bff.client;
 
 import com.sunshine.bff.model.ChatRequest;
+import com.sunshine.bff.model.ForkConversationRequest;
 import com.sunshine.bff.model.UpdateCheckoutRequest;
 import com.sunshine.bff.model.UpdateTitleRequest;
 import lombok.extern.slf4j.Slf4j;
@@ -163,6 +164,19 @@ public class OrchestratorClient {
             String id, UpdateCheckoutRequest body, String userId, String tenantId) {
         return webClient.patch()
                 .uri("/conversations/{id}/checkout", id)
+                .header("x-user-id", userId)
+                .header("x-tenant-id", tenantId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(body)
+                .retrieve()
+                .onStatus(HttpStatusCode::is4xxClientError, this::toStatusException)
+                .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {});
+    }
+
+    public Mono<Map<String, Object>> forkConversation(
+            String id, ForkConversationRequest body, String userId, String tenantId) {
+        return webClient.post()
+                .uri("/conversations/{id}/fork", id)
                 .header("x-user-id", userId)
                 .header("x-tenant-id", tenantId)
                 .contentType(MediaType.APPLICATION_JSON)
