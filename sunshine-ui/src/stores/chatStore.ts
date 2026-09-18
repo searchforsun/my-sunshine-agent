@@ -16,6 +16,7 @@ import {
   deleteConversation,
   updateConversationTitle,
   updateConversationCheckout,
+  forkConversation,
   isValidConversationId,
   type ConversationSummary,
 } from '../api/conversations'
@@ -47,6 +48,8 @@ export interface Conversation {
   kind?: string
   workspaceId?: string | null
   checkoutPath?: string | null
+  /** 分叉源会话 id；本会话为原生会话时为 null */
+  forkedFromConvId?: string | null
 }
 
 const CURRENT_ID_KEY = 'sunshine-current-conversation-id'
@@ -107,6 +110,7 @@ function summaryToConversation(
     kind: c.kind ?? prev?.kind,
     workspaceId: c.workspaceId ?? prev?.workspaceId ?? null,
     checkoutPath: c.checkoutPath ?? prev?.checkoutPath ?? null,
+    forkedFromConvId: c.forkedFromConvId ?? prev?.forkedFromConvId ?? null,
   }
 }
 
@@ -625,6 +629,7 @@ export const useChatStore = defineStore('chat', () => {
         kind: created.kind ?? params?.kind,
         workspaceId: created.workspaceId ?? params?.workspaceId ?? null,
         checkoutPath: created.checkoutPath ?? params?.checkoutPath ?? null,
+        forkedFromConvId: created.forkedFromConvId ?? null,
       }
       conversations.value.unshift(conv)
       currentId.value = conv.id
@@ -707,6 +712,14 @@ export const useChatStore = defineStore('chat', () => {
     currentId.value = id
     persistCurrentId()
     await loadDetail(id)
+  }
+
+  /** 从源会话某条已完成消息分叉，成功后切入新会话并返回其 id */
+  async function forkFromMessage(sourceConvId: string, messageId: string): Promise<string> {
+    const created = await forkConversation(sourceConvId, messageId)
+    await ensureConversation(created.id)
+    await switchTo(created.id)
+    return created.id
   }
 
   function updateTitleLocal(id: string, title: string) {
@@ -834,6 +847,7 @@ export const useChatStore = defineStore('chat', () => {
           kind: detail.kind,
           workspaceId: detail.workspaceId ?? null,
           checkoutPath: detail.checkoutPath ?? null,
+          forkedFromConvId: detail.forkedFromConvId ?? null,
         })
         // 详情只含最近消息窗口：hasMore 落到 historyHasMore，向上滚动才能按游标拉更早历史
         historyHasMore.set(id, detail.hasMore)
@@ -932,7 +946,7 @@ export const useChatStore = defineStore('chat', () => {
     conversations, currentId, current, sortedConversations, initializing,
     chatSidebarHasMore, chatSidebarLoadingMore,
     workspaceTaskHasMore, workspaceTaskLoadingMore, workspaceTaskLoaded,
-    init, create, remove, removeByWorkspace, rename, switchTo, ensureConversation, recoverAfterStaleConversation,
+    init, create, remove, removeByWorkspace, rename, switchTo, ensureConversation, forkFromMessage, recoverAfterStaleConversation,
     loadMoreChats, collapseChats, ensureWorkspaceTasks, loadMoreWorkspaceTasks, collapseWorkspaceTasks,
     updateTitle: updateTitleLocal,
     updateTitleFromStream,

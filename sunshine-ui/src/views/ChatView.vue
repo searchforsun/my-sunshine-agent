@@ -28,6 +28,7 @@ import type { WorkspaceVO } from '../api/workspaces'
 import { gitStage, gitCommit, gitPush, gitPull, ensureCheckout, listCheckouts, gitDiffSummary, saveDiffBaseSnapshot } from '../api/workspaceGit'
 import { loadActiveGeneration } from '../composables/useActiveGeneration'
 import CopyToggleIcon from '../components/icons/CopyToggleIcon.vue'
+import ForkIcon from '../components/icons/ForkIcon.vue'
 import { NIcon, NPopover, NButton, useMessage } from 'naive-ui'
 import { DocumentTextOutline, FolderOutline, ChevronDownOutline, GitBranchOutline, AddOutline, CloudUploadOutline, CloudDownloadOutline, CheckmarkOutline, CreateOutline, AlertCircleOutline, WarningOutline, HelpCircleOutline, ChatboxEllipsesOutline } from '@vicons/ionicons5'
 import OperationStack from '../components/operation/OperationStack.vue'
@@ -1146,6 +1147,23 @@ function canCopyAssistant(msg: { role: string; content: string; status?: string 
   return true
 }
 
+/** 分叉入口：仅已完成消息（streaming 行内容不完整，不可作分叉点） */
+function canForkMessage(msg: { status?: string }): boolean {
+  return msg.status === 'completed'
+}
+
+async function handleForkMessage(msg: ChatMessage): Promise<void> {
+  const convId = chatStore.currentId
+  if (!convId || !msg.id) return
+  try {
+    await chatStore.forkFromMessage(convId, msg.id)
+    message.success('已创建分叉会话')
+  } catch (e) {
+    message.error('分叉失败，请稍后重试')
+    console.warn('[ChatView] fork 失败', e)
+  }
+}
+
 /** 消息结束时间（epoch ms）：timelineEndedAt 优先，updatedAt 兜底 */
 function resolveMessageEndedAt(msg: ChatMessage): number | null {
   if (typeof msg.timelineEndedAt === 'number' && msg.timelineEndedAt > 0) {
@@ -2017,6 +2035,7 @@ watch(keyboardInset, (val, prev) => {
       <SidebarToggle />
       <div class="header-inner">
         <h1 class="header-title">{{ sessionTitle }}</h1>
+        <span v-if="chatStore.current?.forkedFromConvId" class="chat-fork-tag">分叉</span>
         <span class="header-status" :title="`当前模式：${headerModeLabel}`">
           <NIcon :component="headerModeIcon" :size="14" />
           <span>{{ headerModeLabel }}</span>
@@ -2143,6 +2162,15 @@ watch(keyboardInset, (val, prev) => {
                   @click="copyAssistantMessage(msg, idx)"
                 >
                   <CopyToggleIcon :copied="copiedIndex === idx" />
+                </button>
+                <button
+                  v-if="canForkMessage(msg)"
+                  type="button"
+                  class="msg-copy-btn smd-toolbtn"
+                  title="从此处分叉"
+                  @click="handleForkMessage(msg)"
+                >
+                  <ForkIcon />
                 </button>
                 <span v-if="messageEndTimeLabel(msg)" class="msg-end-time">{{ messageEndTimeLabel(msg) }}</span>
                 <span v-if="msg.usage" class="msg-usage-meta">
@@ -2956,6 +2984,19 @@ watch(keyboardInset, (val, prev) => {
   gap: 6px;
   font-size: var(--sun-font-xs);
   color: var(--sun-text-muted);
+}
+
+/* 会话头部「分叉」标识：边框分区，与 header 同底色 */
+.chat-fork-tag {
+  flex-shrink: 0;
+  font-size: var(--sun-font-xs);
+  line-height: 1.4;
+  color: var(--sun-text-muted);
+  background: var(--sun-black);
+  border: 1px solid var(--sun-border);
+  border-radius: 6px;
+  padding: 1px 6px;
+  user-select: none;
 }
 
 /* workspace task：分支选择器 */

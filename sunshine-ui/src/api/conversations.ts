@@ -26,6 +26,8 @@ export interface ConversationSummary {
   workspaceId?: string | null
   /** task 会话的 checkout 目录（/workspace/branches/{checkoutId}） */
   checkoutPath?: string | null
+  /** 分叉源会话 id；本会话为原生会话时为 null */
+  forkedFromConvId?: string | null
 }
 
 /** 聚合搜索返回项：在会话摘要基础上附带命中消息正文摘要 */
@@ -102,6 +104,7 @@ function mapSummary(raw: Record<string, unknown>): ConversationSummary {
     kind: typeof raw.kind === 'string' ? raw.kind : undefined,
     workspaceId: typeof raw.workspaceId === 'string' ? raw.workspaceId : null,
     checkoutPath: typeof raw.checkoutPath === 'string' ? raw.checkoutPath : null,
+    forkedFromConvId: typeof raw.forkedFromConvId === 'string' ? raw.forkedFromConvId : null,
   }
 }
 
@@ -304,6 +307,22 @@ export async function updateConversationCheckout(id: string, checkoutPath: strin
     body: JSON.stringify({ checkoutPath }),
   })
   await parseBffPayload(res, { allowEmptyData: true })
+}
+
+/** 从指定已完成消息分叉出新会话（后端拷贝前缀消息 + 继承上下文派生状态） */
+export async function forkConversation(
+  id: string,
+  messageId: string,
+): Promise<ConversationSummary> {
+  if (!isValidConversationId(id)) {
+    throw new ApiError('数据加载失败，请刷新重试', { kind: 'unknown' })
+  }
+  const res = await fetch(`${API_BASE()}/api/conversations/${id}/fork`, {
+    method: 'POST',
+    headers: apiHeaders(),
+    body: JSON.stringify({ messageId }),
+  })
+  return mapSummary(unwrapObject(await parseBffPayload(res)))
 }
 
 export async function deleteConversation(id: string): Promise<void> {
