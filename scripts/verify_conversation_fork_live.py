@@ -13,7 +13,8 @@
   V5 task fork 文件态隔离：task 会话分叉后 checkoutPath 绑定独立 worktree（/workspace/wt-*）
   V6 task_board 继承：快照 message_id 落前缀内则拷贝（新 id + 重映射 + 同 revision/items/时间戳），
      前缀外不拷贝
-  V7 分支内续跑：分支内对拷贝的 interrupted assistant 走 resumeMessageId 续跑至 completed
+  V7 分支内续跑：在 completed 锚点分叉 → 子会话拷贝的 assistant 置 interrupted →
+     子会话内 resumeMessageId 续跑至 completed（源锚点保持 completed）
 
 人工步骤（手动执行）:
   1. 开关关闭：Nacos agent.fork.enabled=false → python scripts/sync_nacos.py
@@ -486,21 +487,25 @@ def v7_resume_in_branch() -> None:
     if not anchor:
         record("V7 分支内续跑兼容", False, "源会话无 assistant 消息")
         return
-    # 先观测 completed 再翻 interrupted，避免后台 commitFinal 把状态回写成 completed
+    # 分叉契约要求 completed 锚点：SSE 流结束不等同异步终态已落库，必须观测到状态后再分叉
     if not wait_message_status(token, src, anchor["id"], "completed"):
         record("V7 分支内续跑兼容", False, f"源 assistant 未在超时内落库 completed: {anchor['id']}")
         return
-    mysql_run(f"UPDATE chat_message SET status='interrupted' WHERE id='{sql_escape(anchor['id'])}'")
 
     resp = post_fork(token, src, {"messageId": anchor["id"]})
     if resp.status_code != 200:
         record("V7 分支内续跑兼容", False, f"fork HTTP {resp.status_code} {resp.text[:120]}")
         return
     child_id = str(unwrap(resp.json()).get("id") or "")
+    # 拷贝行状态随源锚点为 completed（ForkMaterializer 单事务 INSERT，HTTP 返回时已提交），
+    # 且子会话刚建、无流在跑，故此处翻 interrupted 是确定性夹具、不与后台 commitFinal 竞争：
+    # 产品无「置消息为 interrupted」入口，只能直接改库构造「分支内拷贝的 interrupted assistant」。
     copied = last_assistant(fetch_conversation(token, child_id))
-    if not copied or copied.get("status") != "interrupted":
-        record("V7 分支内续跑兼容", False, f"拷贝的 assistant 状态={copied and copied.get('status')}")
+    if not copied:
+        record("V7 分支内续跑兼容", False, "子会话无拷贝 assistant")
         return
+    mysql_run(f"UPDATE chat_message SET status='interrupted' WHERE id='{sql_escape(copied['id'])}'")
+
     try:
         stream_chat(token, child_id, resume_message_id=copied["id"])
     except requests.RequestException as exc:
@@ -508,7 +513,7 @@ def v7_resume_in_branch() -> None:
         return
     final = wait_message_status(token, child_id, copied["id"], "completed")
     src_status = sql_scalar(f"SELECT status FROM chat_message WHERE id='{sql_escape(anchor['id'])}'")
-    record("V7 分支内续跑兼容", final is not None and src_status == "interrupted",
+    record("V7 分支内续跑兼容", final is not None and src_status == "completed",
            f"branch_status={final.get('status') if final else 'timeout'} src_status={src_status}")
 
 

@@ -38,7 +38,6 @@ class ForkBranchResolverTest {
 
     @Test
     void resolve_missingSourceCheckout_fallsBackToHead() {
-        when(workspaceCheckoutService.listCheckouts("ws1", "u1", "default")).thenReturn(List.of());
         when(workspaceCheckoutService.createWorktree("ws1", "u1", "default", "fork-abcdef12", null))
                 .thenReturn("wt-forked");
 

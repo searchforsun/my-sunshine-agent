@@ -72,17 +72,17 @@ public class ConversationForkService {
         try {
             forkStateInheritor.inheritL1(sourceConvId, forkConvId, userId, tenantId, idMap);
         } catch (Exception e) {
-            log.warn("[Fork] L1 继承失败 {} -> {}: {}", sourceConvId, forkConvId, e.getMessage());
+            log.warn("[Fork] L1 继承失败 {} -> {}", sourceConvId, forkConvId, e);
         }
         try {
             forkStateInheritor.inheritL3(userId, tenantId, forkConvId, prefix, idMap, source.getKind());
         } catch (Exception e) {
-            log.warn("[Fork] L3 重挂失败 conv={}: {}", forkConvId, e.getMessage());
+            log.warn("[Fork] L3 重挂失败 conv={}", forkConvId, e);
         }
         try {
             forkStateInheritor.inheritTaskBoard(sourceConvId, forkConvId, userId, tenantId, idMap);
         } catch (Exception e) {
-            log.warn("[Fork] task_board 继承失败 {} -> {}: {}", sourceConvId, forkConvId, e.getMessage());
+            log.warn("[Fork] task_board 继承失败 {} -> {}", sourceConvId, forkConvId, e);
         }
 
         log.info("[Fork] {} -> {} anchor={} messages={} kind={}",

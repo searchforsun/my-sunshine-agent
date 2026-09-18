@@ -51,7 +51,7 @@
 - **标题递增规则**（对齐文件副本惯例：源与各分支在侧栏/搜索天然可区分，首个分支即「源标题 2」）：
   - 基名 = 源标题；若源会话本身为 fork（`forkedFromConvId` 非空）且标题匹配 `^(.*) (\d+)$`，基名取捕获组（回归同根分支树命名，避免「X 2 2」式叠加；用户改过名的 fork 标题不匹配模式，则整名为基名）；
   - 序号 n = 同 user + tenant 下标题为「基名 N」的最大已占用 N + 1；
-  - 基名拼接后超 124 字符先截断再拼序号。实现：`ChatConversationRepository` 新增 user + tenant + 标题前缀查询，fork 事务内计算。
+  - 基名拼接后总长上限 128（含序号），超出先截断基名再拼序号。实现：`ChatConversationRepository` 新增 user + tenant + 标题前缀查询，在非事务的构造阶段（`buildForkConversation`）计算。
 - **seq 保留原值**（不重排 1..N）：分叉点前后 seq 在两个会话中可直接对照，分页游标（`beforeSeq`）天然兼容间隙。
 - **消息 id 全部新生成**，新增 `origin_msg_id` 列保留源消息 id 作溯源。
 

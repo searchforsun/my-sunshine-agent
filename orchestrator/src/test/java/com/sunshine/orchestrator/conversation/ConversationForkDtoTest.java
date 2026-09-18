@@ -3,7 +3,6 @@ package com.sunshine.orchestrator.conversation;
 import com.sunshine.orchestrator.conversation.dto.ConversationDetailDto;
 import com.sunshine.orchestrator.conversation.dto.ConversationSummaryDto;
 import com.sunshine.orchestrator.conversation.entity.ChatConversationEntity;
-import com.sunshine.orchestrator.conversation.entity.ChatMessageEntity;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -42,10 +41,5 @@ class ConversationForkDtoTest {
         ConversationDetailDto dto = ConversationDetailDto.from(conv, List.of(), false);
 
         assertThat(dto.getForkedFromConvId()).isEqualTo("c1");
-    }
-
-    @Test
-    void message_originMsgIdDefaultsToNull() {
-        assertThat(new ChatMessageEntity().getOriginMsgId()).isNull();
     }
 }
