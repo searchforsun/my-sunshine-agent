@@ -292,6 +292,7 @@ export const useChatStore = defineStore('chat', () => {
           kind: detail.kind,
           workspaceId: detail.workspaceId ?? null,
           checkoutPath: detail.checkoutPath ?? null,
+          forkedFromConvId: detail.forkedFromConvId ?? null,
         })
         // 详情只含最近消息窗口：hasMore 落到 historyHasMore，向上滚动才能按游标拉更早历史
         historyHasMore.set(savedId, detail.hasMore)
@@ -718,7 +719,6 @@ export const useChatStore = defineStore('chat', () => {
   async function forkFromMessage(sourceConvId: string, messageId: string): Promise<string> {
     const created = await forkConversation(sourceConvId, messageId)
     await ensureConversation(created.id)
-    await switchTo(created.id)
     return created.id
   }
 

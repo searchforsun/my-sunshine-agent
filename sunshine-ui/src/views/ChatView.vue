@@ -1159,7 +1159,7 @@ async function handleForkMessage(msg: ChatMessage): Promise<void> {
     await chatStore.forkFromMessage(convId, msg.id)
     message.success('已创建分叉会话')
   } catch (e) {
-    message.error('分叉失败，请稍后重试')
+    message.error(e instanceof Error ? e.message : '分叉失败，请稍后重试')
     console.warn('[ChatView] fork 失败', e)
   }
 }

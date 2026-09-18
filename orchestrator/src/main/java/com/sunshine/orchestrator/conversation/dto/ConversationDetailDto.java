@@ -30,6 +30,8 @@ public class ConversationDetailDto {
     private String kind;
     private String workspaceId;
     private String checkoutPath;
+    /** 分叉源会话 id；本会话为原生会话时为 null（前端「分叉」标识数据源） */
+    private String forkedFromConvId;
     private List<MessageDto> messages;
     /** 是否仍有更早历史：详情只含最近消息窗口，更早历史由前端经 /messages 游标分页拉取 */
     private boolean hasMore;
@@ -48,6 +50,7 @@ public class ConversationDetailDto {
                 .kind(conv.getKind())
                 .workspaceId(conv.getWorkspaceId())
                 .checkoutPath(conv.getCheckoutPath())
+                .forkedFromConvId(conv.getForkedFromConvId())
                 .messages(messages)
                 .hasMore(hasMore)
                 .build();
