@@ -34,6 +34,9 @@ public class AgentStateTtlSupport {
     private final AgentExecutionProperties props;
     private final AgentStateStore agentStateStore;
 
+    /** 复用的长连接：RedisClient 线程安全，单连接可并发调用；惰性初始化，失败不阻塞主链路 */
+    private volatile io.lettuce.core.api.StatefulRedisConnection<String, String> sharedConnection;
+
     /** checkpoint 保存后调用：对该 slot 的全部 key 落 TTL；store 非 Redis 实现或 TTL≤0 时跳过 */
     public void applyTtlAfterSave(String userId, String sessionId) {
         if (!(agentStateStore instanceof RedisAgentStateStore) || !(agentStateRedisClient != null)) {
@@ -47,7 +50,7 @@ public class AgentStateTtlSupport {
         String slot = (userId == null || userId.isBlank() ? "__anon__" : userId) + "/" + sessionId;
         String keysKey = prefix + slot + KEYS_SUFFIX;
         try {
-            var sync = agentStateRedisClient.connect().sync();
+            var sync = sharedConnection();
             List<String> trackedKeys = sync.smembers(keysKey).stream().toList();
             java.util.Set<String> redisKeys = new java.util.HashSet<>();
             redisKeys.add(keysKey);
@@ -66,5 +69,23 @@ public class AgentStateTtlSupport {
             log.warn("[AgentStateTtl] apply ttl failed user={} session={}: {}",
                     userId, sessionId, e.getMessage());
         }
+    }
+
+    /** 取共享连接；断连时重建（Lettuce 指令失败后连接可能进入不可用态，重建自愈） */
+    private io.lettuce.core.api.sync.RedisCommands<String, String> sharedConnection() {
+        var conn = this.sharedConnection;
+        if (conn == null || !conn.isOpen()) {
+            synchronized (this) {
+                conn = this.sharedConnection;
+                if (conn == null || !conn.isOpen()) {
+                    if (conn != null) {
+                        conn.close();
+                    }
+                    conn = agentStateRedisClient.connect();
+                    this.sharedConnection = conn;
+                }
+            }
+        }
+        return conn.sync();
     }
 }

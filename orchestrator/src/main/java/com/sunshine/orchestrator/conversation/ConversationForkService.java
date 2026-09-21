@@ -30,9 +30,11 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class ConversationForkService {
 
-    private static final Pattern TRAILING_NUMBER = Pattern.compile("^(.*) (\\d+)$");
+    private static final Pattern LEADING_NUMBER = Pattern.compile("^（(\\d+)）\\s*(.*)$");
     private static final int TITLE_MAX_LENGTH = 128;
     private static final String DEFAULT_TITLE = "新对话";
+    /** 「（N）」前缀首字符，作仓储前缀查询的粗过滤面（精确序号在内存中比对） */
+    private static final String TITLE_QUERY_PREFIX = "（";
 
     private final ConversationService conversationService;
     private final ChatConversationRepository conversationRepo;
@@ -158,45 +160,49 @@ public class ConversationForkService {
         return copy;
     }
 
-    /** 标题递增：源标题为基名，取同基名已占用序号最大值 + 1；fork 源先回归基名避免「X 2 2」叠加。 */
+    /**
+     * 标题「（N）源标题」递增：源标题为基名，首个分支序号为 1，取同基名已占用序号最大值 + 1；
+     * fork 源先剥掉自身「（N）」前缀回归基名，避免「（2）（1）X」式叠加。
+     */
     private String nextForkTitle(String userId, String tenantId, ChatConversationEntity source) {
         String base = baseTitle(source);
-        int max = 1;
+        int max = 0;
         for (ChatConversationEntity sibling : conversationRepo.findByUserIdAndTenantIdAndTitleStartingWith(
-                userId, tenantId, base + " ")) {
-            Integer n = trailingNumber(sibling.getTitle(), base);
+                userId, tenantId, TITLE_QUERY_PREFIX)) {
+            Integer n = leadingNumber(sibling.getTitle(), base);
             if (n != null && n > max) {
                 max = n;
             }
         }
-        String suffix = " " + (max + 1);
-        if (base.length() > TITLE_MAX_LENGTH - suffix.length()) {
-            base = base.substring(0, TITLE_MAX_LENGTH - suffix.length());
+        String prefix = "（" + (max + 1) + "）";
+        if (base.length() > TITLE_MAX_LENGTH - prefix.length()) {
+            base = base.substring(0, TITLE_MAX_LENGTH - prefix.length());
         }
-        return base + suffix;
+        return prefix + base;
     }
 
     static String baseTitle(ChatConversationEntity source) {
         String title = StringUtils.hasText(source.getTitle()) ? source.getTitle().strip() : DEFAULT_TITLE;
         if (StringUtils.hasText(source.getForkedFromConvId())) {
-            Matcher matcher = TRAILING_NUMBER.matcher(title);
-            if (matcher.matches()) {
-                return matcher.group(1);
+            Matcher matcher = LEADING_NUMBER.matcher(title);
+            if (matcher.matches() && StringUtils.hasText(matcher.group(2))) {
+                return matcher.group(2);
             }
         }
         return title;
     }
 
-    private static Integer trailingNumber(String title, String base) {
+    /** 标题匹配「（N）基名」时返回 N；序号非法或基名不符返回 null（用户改名后的 fork 不计入递增链） */
+    private static Integer leadingNumber(String title, String base) {
         if (title == null) {
             return null;
         }
-        Matcher matcher = TRAILING_NUMBER.matcher(title.strip());
-        if (!matcher.matches() || !base.equals(matcher.group(1))) {
+        Matcher matcher = LEADING_NUMBER.matcher(title.strip());
+        if (!matcher.matches() || !base.equals(matcher.group(2).strip())) {
             return null;
         }
         try {
-            return Integer.parseInt(matcher.group(2));
+            return Integer.parseInt(matcher.group(1));
         } catch (NumberFormatException e) {
             return null;
         }

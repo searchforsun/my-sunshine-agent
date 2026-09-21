@@ -99,12 +99,28 @@ public class LlmGatewayClient {
                 systemPrompt, userContent, callSite);
     }
 
-    /** 非流式补全 — 显式调用点 + 会话所选模型（title 等有会话上下文的辅助调用） */
+    /** 非流式补全 — 内部用途，显式指定调用点（phase5 5.3）；场景 extras 兜底注入 */
+    public String complete(String systemPrompt, String userContent, String callSite) {
+        ResolvedModelScene resolved = modelSceneResolver.resolve(ModelSceneKey.DEFAULT.key(), null);
+        return completeMessages(resolved.effectiveModel(), resolved.fallbackModel(), null,
+                buildSimpleMessages(systemPrompt, userContent), callSite, resolved.extras());
+    }
+
+    /** 非流式补全 — 显式调用点 + 会话所选模型（title 等有会话上下文的辅助调用）；场景 extras 兜底注入 */
     public String completeWithSessionModel(
             String systemPrompt, String userContent, String callSite, String sessionModel) {
         ResolvedModelScene resolved = modelSceneResolver.resolve(ModelSceneKey.TITLE.key(), null, sessionModel);
-        return complete(resolved.effectiveModel(), resolved.fallbackModel(), sessionModel,
-                systemPrompt, userContent, callSite);
+        return completeMessages(resolved.effectiveModel(), resolved.fallbackModel(), sessionModel,
+                buildSimpleMessages(systemPrompt, userContent), callSite, resolved.extras());
+    }
+
+    private static List<Map<String, Object>> buildSimpleMessages(String systemPrompt, String userContent) {
+        List<Map<String, Object>> messages = new ArrayList<>();
+        if (systemPrompt != null && !systemPrompt.isBlank()) {
+            messages.add(Map.of("role", "system", "content", systemPrompt.strip()));
+        }
+        messages.add(Map.of("role", "user", "content", userContent != null ? userContent : ""));
+        return messages;
     }
 
     public String complete(String model, String fallbackModel, String systemPrompt, String userContent) {
@@ -118,12 +134,8 @@ public class LlmGatewayClient {
 
     public String complete(String model, String fallbackModel, String sessionModel,
                            String systemPrompt, String userContent, String callSite) {
-        List<Map<String, Object>> messages = new ArrayList<>();
-        if (systemPrompt != null && !systemPrompt.isBlank()) {
-            messages.add(Map.of("role", "system", "content", systemPrompt.strip()));
-        }
-        messages.add(Map.of("role", "user", "content", userContent != null ? userContent : ""));
-        return completeMessages(model, fallbackModel, sessionModel, messages, callSite).contentOrEmpty();
+        return completeMessages(model, fallbackModel, sessionModel,
+                buildSimpleMessages(systemPrompt, userContent), callSite).contentOrEmpty();
     }
 
     // ==================== 公共底层 API（供内部调用方） ====================
@@ -152,6 +164,13 @@ public class LlmGatewayClient {
 
     private LlmCompletion completeMessages(String model, String fallbackModel, String sessionModel,
                                            List<Map<String, Object>> messages, String callSite) {
+        return completeMessages(model, fallbackModel, sessionModel, messages, callSite, null);
+    }
+
+    /** extras 仅补缺注入：调用方显式装配键（model/messages/temperature 等）优先，兜底参数不越权 */
+    private LlmCompletion completeMessages(String model, String fallbackModel, String sessionModel,
+                                           List<Map<String, Object>> messages, String callSite,
+                                           Map<String, Object> extras) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("model", model);
         request.put("messages", messages);
@@ -164,6 +183,13 @@ public class LlmGatewayClient {
         }
         if (StringUtils.hasText(sessionModel)) {
             request.put("session_model", sessionModel.strip());
+        }
+        if (extras != null) {
+            extras.forEach((key, value) -> {
+                if (StringUtils.hasText(key) && value != null && !request.containsKey(key)) {
+                    request.put(key, value);
+                }
+            });
         }
         try {
             Map<String, Object> response = webClient.post()

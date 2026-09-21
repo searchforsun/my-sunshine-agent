@@ -12,6 +12,7 @@ import com.sunshine.orchestrator.context.AssembledContext;
 import com.sunshine.orchestrator.context.ContextAssembler;
 import com.sunshine.orchestrator.context.SessionTurn;
 import com.sunshine.orchestrator.model.ChatMessage;
+import com.sunshine.orchestrator.model.ReasoningEffortValues;
 import com.sunshine.orchestrator.plan.ExecutionPlanStore;
 import com.sunshine.orchestrator.prompt.PromptCatalogHolder;
 import com.sunshine.orchestrator.rag.DefaultKbResolver;
@@ -30,7 +31,6 @@ import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 /** 新消息 / 续跑前的会话落库与 Context 组装 */
@@ -52,9 +52,6 @@ public class ChatStreamContextFactory {
 
     /** INTERRUPTED assistant 折叠注记的 Catalog id（方案 A · 中断感知，见五层 spec §5.5.7 v16） */
     private static final String INTERRUPTED_MARKER = "context.l1.interrupted-marker";
-
-    /** 思考深度值域（OpenAI reasoning_effort；与 ConversationService 校验一致） */
-    private static final Set<String> REASONING_EFFORT_VALUES = Set.of("minimal", "low", "medium", "high");
 
     @Autowired(required = false)
     private GenerationRegistry registry;
@@ -215,7 +212,7 @@ public class ChatStreamContextFactory {
                 ? requestEffort.strip() : null;
         String effort = fromRequest != null ? fromRequest
                 : (StringUtils.hasText(storedEffort) ? storedEffort.strip() : null);
-        boolean valid = effort == null || REASONING_EFFORT_VALUES.contains(effort);
+        boolean valid = effort == null || ReasoningEffortValues.ALL.contains(effort);
         return valid ? effort : null;
     }
 

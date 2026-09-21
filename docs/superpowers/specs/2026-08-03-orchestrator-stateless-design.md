@@ -1,8 +1,8 @@
 # orchestrator 完全无状态 + Activity 调度（三高）设计
 
-> **日期**：2026-08-03 · **修订**：2026-08-12（v2：从「generation 粘连可续跑」升级为「Activity 任意实例调度」）· **2026-09-04 复核**  
+> **日期**：2026-08-03 · **修订**：2026-09-12（v3：可行性代码复核落地 · 迁移波次步骤化）· 2026-08-12（v2：generation 粘连 → Activity 任意实例调度）  
 > **状态**：📋 设计评审中 · **类型**：架构重构 · **编排层唯一 SSOT（无状态 / 扩缩）**  
-> **现状**：物理仍为单实例 `sunshine-orchestrator`(:8200)；核心（Activity 调度、router/worker/context 三层拆分、执行态 Redis 化）**未落地**；仅 PlanNotebook 落 Redis、SSE 写 Redis Stream 已对齐。  
+> **现状**：物理仍为单实例 `sunshine-orchestrator`(:8200)；核心（Activity 调度、router/worker/context 三层拆分、执行态 Redis 化）**未落地**；已对齐：PlanNotebook 落 Redis、SSE 写/读 Redis Stream、`DistributedGenerationLock` Redis 分布式锁。  
 > **对齐**（**均已归档**）：[planner-executor-rebuild](./archive/2026-08-05-planner-executor-rebuild-design.md) · [unified-routing v6](./archive/2026-07-29-unified-routing-design.md) · [request-decision D12](archive/2026-08-12-react-request-decision-planner-d12.md)
 
 ---
@@ -36,23 +36,23 @@
 | 第一波就上 Temporal | 先 Redis 自研调度；`ActivityScheduler` 接口可替换 |
 | 恢复 PlanApproval | 已由 [rebuild D5](./archive/2026-08-05-planner-executor-rebuild-design.md) 废弃 |
 
-### 0.3.5 可行性评估（2026-09-04 代码复核）
+### 0.3.5 可行性评估（2026-09-12 代码复核）
 
-**结论：方案整体可行，代码库已具备一部分地基，但落地依赖一个关键前提——必须彻底把「内存 Future / 内存句柄」改为「Redis 可跨实例唤醒」。**
+**结论：方案可行，地基判断与代码现状一致；落地关键 = 把「内存 Future / 内存句柄」彻底改为「Redis 可跨实例唤醒」。推进策略：波次 A 立即实施（以小成本修复 S3 功能性缺陷，单实例下即产生控制面健壮性收益）；B 波以真实多实例需求为触发条件再启动。**
 
 按成功判据 S1–S5 对照当前代码（`orchestrator` 仍为单实例 :8200）：
 
-| 判据 | 现状地基 | 结论 |
-|------|----------|------|
-| S1 SIGKILL 换机 | StateStore(TTL7d) + `GenerationJob` checkpoint + PlanNotebook(Redis) | 部分成立——仅「整段 ReAct」路径；节点/任务级 checkpoint 未 Activity 化 |
-| S2 相邻节点不同 workerId | `WorkflowExecutor` 单次 `Flux` 串行遍历节点，节点间无调度边界 | ❌ 需重构为「节点入队 + 领取」 |
-| S3 非执行实例可取消 | `HitlTokenRegistry` 内存 `CompletableFuture` + Redis token；跨实例只删 tok、**唤醒不了** | ❌ 核心缺口（§6.2） |
-| S4 router 被杀不影响 | router 只读 `GenerationStreamService`(Redis Stream) | ✅ 基本具备 |
+| 判据 | 现状（代码证据） | 结论 |
+|------|-----------------|------|
+| S1 SIGKILL 换机 | `RedisAgentStateStore`（TTL 7d）+ `GenerationJob` checkpoint + PlanNotebook(Redis) | 部分成立——仅「整段 ReAct」续跑；节点/任务级 checkpoint 未 Activity 化 |
+| S2 相邻节点不同 workerId | `WorkflowExecutor` 单次 `Flux` 串行遍历节点（「串行 + 并行 fan-out/join」），节点间无调度边界 | ❌ 需重构为「节点入队 + 领取」（B1-2） |
+| S3 非执行实例可取消 | `HitlTokenRegistry`/`DecisionRegistry` 内存 `CompletableFuture` waiter，跨实例 confirm 只删 Redis token（日志「无本地 waiter」）；`SpawnRunRegistry` 持有进程内 `agentRef` | ❌ 核心缺口（§6.2 → A1/A4） |
+| S4 router 被杀不影响 | router 只读 `GenerationStreamService`（Redis Stream） | ✅ 基本具备 |
 | S5 SSE 读 Stream 无亲和 | `subscribeToEnd` 已从 Redis Stream 读取 | ✅ 已具备 |
 
-**三个技术难点**：① 跨实例唤醒（最硬，见 §6.2 BLPOP）；② 粒度收敛 —— `WorkflowExecutor`/`PlannerHarnessExecutor` 把「进程内嵌循环推进」改成「判依赖 + enqueue + 屏障聚合」；③ 幂等与双写（§7，节点/task 级幂等键 + 版本号）。
+**正资产**：`DistributedGenerationLock`（Redis 锁 + ownerId + TTL 续期）可复用为 lease/锁实现模式；全套 `verify_*_live.py` 作各波次回归挂点（§10）。
 
-**投入产出排序**：波次 A（内存外置）是 S1–S5 公共前置 → 波次 B1 `WF_NODE`（叶节点）→ B2 `AGENT_WORKER`+`AGENT_SUB` → B3 `PLAN_ROUND` → C/D 物理拆分与 `REACT_TURN`。
+**四个技术难点**：① 跨实例唤醒——`BRPOP` gate + Lettuce 连接预算（§6.2）；② 粒度收敛——`WorkflowExecutor`/`PlannerHarnessExecutor` 改「判依赖 + enqueue + 屏障聚合」；③ 幂等与双写——幂等键 + SSE 去重折叠，防 lease 过期双跑幽灵事件（§7）；④ 上下文自足装配——Worker/SUB 不再从父进程链路继承上下文（B2-1）。
 
 ### 0.4 与 v1（2026-08-03）的差异
 
@@ -139,7 +139,7 @@
 
 > **粒度红线**：`AGENT_SUB` = 一次 spawn 全过程，**禁止**把子 Agent 内 think/tool 再拆 Activity。`REACT_TURN` 未就绪前，fast 模式可暂保留「单 Activity 包整段 ReAct」（仍外置状态，崩溃换机续跑），但不阻塞 P0–P2。
 >
-> **`WF_NODE` 粒度限定（2026-09-04 复核）**：`WF_NODE` **只覆盖叶子执行节点**（`llm`/`agent`/`tool`/`answer`），把 `loop`（do-while）、`parallel`/`gateway`、`exclusive gateway`（互斥门）的**调度判断**继续留在 `WorkflowScheduler`——在 `complete` 时算后继、批量 `enqueue`，**不对 `FOR_ITERATION` 这类伪节点单独立 Activity**。否则每个 loop 迭代都被拆成独立 lease，调度开销与乱序风险不成比例（当前 `WorkflowExecutor` 为单次 `Flux` 内串行遍历节点，节点间本就无调度边界，须重构为「节点入队 + 领取」）。
+> **`WF_NODE` 粒度限定**：`WF_NODE` **只覆盖叶子执行节点**（`llm`/`agent`/`tool`/`answer`），把 `loop`（do-while）、`parallel`/`gateway`、`exclusive gateway`（互斥门）的**调度判断**继续留在 `WorkflowScheduler`——在 `complete` 时算后继、批量 `enqueue`，**不对 `FOR_ITERATION` 这类伪节点单独立 Activity**。否则每个 loop 迭代都被拆成独立 lease，调度开销与乱序风险不成比例（当前 `WorkflowExecutor` 为单次 `Flux` 内串行遍历节点，节点间本就无调度边界，须重构为「节点入队 + 领取」）。
 
 ### 3.3 调度接口（实现可 Redis，可日后 Temporal）
 
@@ -157,7 +157,7 @@ public interface ActivityScheduler {
 }
 ```
 
-**屏障语义（2026-09-04 复核）**：原接口只有 `enqueue/claim/complete/fail`，无法表达正文 §4.3 反复出现的「波次屏障」「父 Activity 等子结果」「dependsOn 波次」。补 `enqueueBatch` + `onCompleted`（`dependsOn` 依赖键），**ready 集就绪判定收敛到调度器**，否则「屏障聚合」会退化为在 Worker 里硬编码等待，重回粘连。
+**屏障语义**：「波次屏障」「父 Activity 等子结果」「dependsOn 波次」统一由 `enqueueBatch` + `onCompleted`（`dependsOn` 依赖键）表达；**ready 集就绪判定收敛到调度器**，禁止在 Worker 里硬编码等待（重回粘连）。
 
 **后继怎么来**：
 
@@ -238,14 +238,14 @@ H1 PlanNotebook **仅 Redis**（rebuild S2）；handoff 双写规则不变，但
 - **目标态**：可选 `REACT_TURN` 细切。
 - **过渡态**：一个 Activity 跑完整段 ReAct + 既有 StateStore checkpoint；崩溃 = lease 过期换机续跑（等同 v1 generation 续跑，但已纳入调度器）。
 
-> **REACT_TURN 明确推迟（2026-09-04 复核）**：`fast` 为单任务短耗时场景，切 `REACT_TURN` 需把 StateStore checkpoint 精确到 turn，成本高、收益仅有「fast 跨机」。**锁死**：`fast` 保持「单 Activity 包整段 ReAct」（方案 §4.4 过渡态），只外置状态、不细切，精力留给 P0–P2。`REACT_TURN` 仅作波次 D 可选灰度。
+> **`fast` 粒度决策**：切 `REACT_TURN` 需把 StateStore checkpoint 精确到 turn，而 `fast` 为单任务短耗时场景，成本高、收益仅「fast 跨机」。`fast` 保持「单 Activity 包整段 ReAct」：只外置状态、不细切，精力留给 P0–P2；`REACT_TURN` 仅作波次 D 可选灰度。
 
 ### 4.5 子 Agent（`AGENT_SUB`）
 
 - **是**：整次 spawn = 一个 Activity。
 - **否**：不拆内部 think/tool。
 - 父（`AGENT_WORKER` 或过渡期 ReAct）`enqueue` + await；取消写 `activity:{id}:cancel`（吸收现 `SpawnRunRegistry` 语义）。
-- **取消语义重构（2026-09-04 复核）**：现 `SpawnRunRegistry` 靠 `bindAgent`→`agent.interrupt()` **持有进程内 Agent 对象**跨机（`SpawnRunRegistry`/`HitlTokenRegistry`/`AsyncToolRunRegistry` 均为「内存对象 + Redis 状态」骈合体，confirm/resolve 打在非执行实例上是哑的）。跨实例后新 Worker **未必持有该 Agent 引用**。改为：**丢弃 `agentRef`**，取消 = 该 `AGENT_SUB` Activity 哨兵检测 `activity:{id}:cancel` 标记 → 结束本 Activity 并 `fail(cancelled)`；终态 SSE 由「`SpawnRunRegistry.cancel` 直写 GenerationJob」改为「经 Activity 结果回写 Stream」。
+- **取消语义重构**：现 `SpawnRunRegistry` 靠 `bindAgent`→`agent.interrupt()` **持有进程内 Agent 对象**跨机（`SpawnRunRegistry`/`HitlTokenRegistry`/`AsyncToolRunRegistry` 均为「内存对象 + Redis 状态」骈合体，confirm/resolve 打在非执行实例上是哑的）。跨实例后新 Worker **未必持有该 Agent 引用**。改为：**丢弃 `agentRef`**，取消 = 该 `AGENT_SUB` Activity 哨兵检测 `activity:{id}:cancel` 标记 → 结束本 Activity 并 `fail(cancelled)`；终态 SSE 由「`SpawnRunRegistry.cancel` 直写 GenerationJob」改为「经 Activity 结果回写 Stream」。
 - 深度与预算：沿用 `max-sub-agents` / 沙箱同族预算。
 
 ---
@@ -309,11 +309,20 @@ sunshine:activity:{activityId}:cancel
 
 > **AGENT_SUB 取消路径（接 §4.5）**：run 级联标记所有子 Activity 时，`AGENT_SUB` 走**哨兵检测取消标记 → 结束本 Activity 并 `fail(cancelled)`**，不再 `agent.interrupt()`（跨实例后无进程内 Agent 引用）。
 
-### 6.2 HITL / Decision / Recovery
+### 6.2 HITL / Decision / Recovery（跨实例唤醒：BRPOP gate）
 
-**定向阻塞唤醒（2026-09-04 复核）**：HITL / Decision / 子 Agent 等待的本质是 **1:1 定向阻塞**（一个执行机在等，某个特定 resolve 唤醒它），**不是广播**。故**舍弃 pub/sub**（多实例会同时唤醒全部等待 Worker → 惊群），改用 Redis **`BLPOP`/`BRPOP` 到 `activity:{activityId}:gate` 队列**：执行机 `BRPOP` 阻塞，confirm/resolve 方 `LPUSH` 唤醒 + 结果 key 双写防丢。天然 1:1、可跨实例、无惊群。`request_decision`（含已实现的 Planner D12）复用同一模式。~~PlanApproval~~ 不恢复。
+**唤醒模型**：HITL / Decision / 子 Agent 等待的本质是 **1:1 定向阻塞**（一个执行机在等，某个特定 resolve 唤醒它），**不是广播**。故**不用 pub/sub**（多实例会同时唤醒全部等待 Worker → 惊群），采用 Redis **`BRPOP`/`BLPOP` 到 `activity:{activityId}:gate` 队列**：执行机 `BRPOP` 阻塞，confirm/resolve 方 `LPUSH` 唤醒 + 结果 key 双写防丢。天然 1:1、可跨实例、无惊群。`request_decision`（含 Planner D12）复用同一模式。~~PlanApproval~~ 不恢复。
 
-> **跨实例唤醒可行性（2026-09-04 复核）**：现 `HitlTokenRegistry` 为「**内存 `CompletableFuture` + Redis token**」，`confirm` 命中本地 waiter 才 `complete`，跨实例只要删 Redis token、**唤醒不了执行机**（日志 `无本地 waiter（可能已超时或其它实例）`）。这是 S3 的核心缺口，`RedisBlockingNotifier` 正是为此设计——须把执行机 await 渠道从内存 Future 换成 Redis 阻塞读。
+**实现步骤**：
+
+| # | 步骤 | 要点 |
+|---|------|------|
+| 1 | 落地 `RedisBlockingNotifier` | 暴露 `await(gateKey, timeout)` / `resolve(gateKey, payload)`；payload JSON 与结果 key 双写，`BRPOP` 超时后兜底读结果 key |
+| 2 | 执行机 await 渠道切换 | `HitlTokenRegistry` / `DecisionRegistry` 的 `waiters`（内存 `CompletableFuture`）改为经 `RedisBlockingNotifier` 阻塞读；确认/取消后仍显式删 Redis token |
+| 3 | **Lettuce 连接预算**（实施硬约束） | Lettuce 共享连接上发阻塞命令会卡死全部其他命令，**每条并发阻塞等待占用一条专属连接**（`BRPOP` 须 dedicated connection）。Worker 并发等待数 = 连接数：调大连接池并设 `maxWait`，或改「短超时轮询 gate key（如 500ms）」折中实现 |
+| 4 | Recovery 复用 | Workflow 节点 Recovery / sandbox cancel resolve 走同一 `await/resolve` 契约 |
+
+> **现状缺口（代码证据）**：`HitlTokenRegistry.confirm` 命中本地 waiter 才 `complete`，跨实例只删 Redis token、**唤醒不了执行机**（日志 `无本地 waiter（可能已超时或其它实例）`）。这是 S3 的核心缺口，`RedisBlockingNotifier` 正是为此设计——须把执行机 await 渠道从内存 Future 换成 Redis 阻塞读。
 
 ### 6.3 锁与暂停
 
@@ -322,9 +331,17 @@ sunshine:activity:{activityId}:cancel
 
 ### 6.4 StepEventBridge
 
-禁止跨请求单例驻留。**per-Activity**（或 per-Run 但存 Redis）上下文；跨 Activity 只共享 Redis 中的 timeline/seq 约定，不共享堆内 Map。
+**改造目标**：消除跨请求单例驻留——上下文 **per-Activity**（或 per-Run 但存 Redis）；跨 Activity 只共享 Redis 中的 timeline/seq 约定，不共享堆内 Map。
 
-> **seq 跨机乱序（2026-09-04 复核）**：现 `GenerationJob` 的 SSE seq 依赖**本机单调递增假设**（注释「要求写入单调递增；并发 XADD 会触发 Redis equal-or-smaller」）。跨实例后多 Worker 并发写同一 run Stream，**seq 分配改为 Redis `INCR`（`sunshine:run:{runId}:seq`）**，禁止本机单调假设（呼应 §12「seq 分配改 Redis INCR」）。
+**实施步骤**：
+
+| # | 步骤 | 要点 |
+|---|------|------|
+| 1 | 去 static 化 | `StepEventBridge` 的 static registry 改 Spring Bean 注入，调用方（`WorkflowExecutor` / `SpawnRunRegistry` / `PlannerHarnessLoop` 等）改构造注入 |
+| 2 | 生命周期绑定 | bridge 会话创建/销毁绑定 Activity claim→complete/fail 全周期，禁止跨请求残留（含 HITL 预批 `grant/consumeHitlPreApproval`） |
+| 3 | 跨机聚合约定 | timeline/seq 约定落 Redis；跨 Activity 事件经 §6.4-seq 统一 INCR 分配 |
+
+> **seq 跨机乱序**：现 `GenerationJob` 的 SSE seq 为进程内 `AtomicLong`（本机单调递增假设，注释明言「要求写入单调递增」）。跨实例后多 Worker 并发写同一 run Stream，**seq 分配改为 Redis `INCR`（`sunshine:run:{runId}:seq`）**，禁止本机单调假设（呼应 §12「seq 分配改 Redis INCR」）。
 
 ### 6.5 心跳
 
@@ -334,7 +351,7 @@ sunshine:activity:{activityId}:cancel
 | Run heartbeat（可选） | 前端「仍在跑」与孤儿检测 |
 | SSE orphan | Stream 侧超时 → 可标 INTERRUPTED；自动续跑由调度器回队完成时可不依赖用户点击（WF/Harness 默认） |
 
-> **回队提示（2026-09-04 复核）**：lease 过期回队 ≠ 换机重跑。**回队时应在 `run:{runId}:stream` 写 `step_delta(activity-requeued)` 或复用 running 状态心跳**，否则前端已在 SSE `completed` 后又见 `activity pending`，出现「已结束又活过来」二义。与 §12「lease 回队要写 Stream 提示」呼应。
+> **回队提示**：lease 过期回队 ≠ 换机重跑。**回队时应在 `run:{runId}:stream` 写 `step_delta(activity-requeued)` 或复用 running 状态心跳**，否则前端已在 SSE `completed` 后又见 `activity pending`，出现「已结束又活过来」二义。与 §12「lease 回队要写 Stream 提示」呼应。
 
 ---
 
@@ -349,6 +366,12 @@ sunshine:activity:{activityId}:cancel
 | 重复 complete | 幂等：已终态忽略 |
 
 **幂等要点**：`activityId` 稳定；WF 节点写结果用节点版本号；Worker handoff 写 H1 用 taskId 占位，重复执行覆盖或跳过 `done`。
+
+**双写冲突防范（at-least-once 的 SSE 与副作用去重）**：lease 过期 ≠ Worker 死亡（GC 停顿 / 网络分区下旧实例可能仍在消费 LLM 流），新实例重跑同节点会产生**同一节点两份 SSE 事件 + 工具双副作用**。约束：
+
+1. complete/fail 前须 re-validate lease（Lua：lease 未过期才允许终态写入）；lease 已易主则丢弃本机结果。
+2. SSE 读侧按 `activityId` + 幂等键**去重折叠**——同一节点第二份事件流覆盖或丢弃，`PlanNodeDrawer` attempts 不出现幽灵记录。
+3. 工具侧幂等：业务工具尽量自然幂等或带幂等键（工具执行登记以 `activityId` 去重）。
 
 ---
 
@@ -377,45 +400,90 @@ sunshine:activity:{activityId}:cancel
 
 ---
 
-## 10. 迁移波次
+## 10. 迁移波次（步骤化）
 
-### 波次 A — 内存外置（原 v1 §7，仍为前置）
+> 每个波次 = 目标 → 步骤表（编号与 Live 挂钩对应）→ Live 验证 → 出口判据。**顺序硬约束：A → B1 → B2/B3 → C；禁止未外置内存就拆进程；禁止未 Activity 化就按角色拆舰队。** 波次 A 价值独立（单实例下即修复 S3 控制面缺陷），立即实施；B 波以真实多实例扩缩需求为启动触发条件。
 
-1. `RedisBlockingNotifier`；HITL / Decision / Recovery  
-2. WorkflowPause / messageLocks → Redis  
-3. 工具取消 / Spawn 取消句柄 → Redis + 哨兵  
-4. Bridge per-call；Run 级 heartbeat / 孤儿检测  
+### 波次 A — 内存外置（S3 公共前置，价值独立）
 
-**出口**：控制面跨实例；崩溃可续跑（仍可 generation 粘连）。
+**目标**：控制面（取消 / 确认 / 暂停 / 句柄 / Bridge / seq 约定）全部可跨实例；崩溃可续跑（仍可 generation 粘连）。产出接口（`RedisBlockingNotifier` 等）为 B 波直接复用。
+
+| # | 步骤 | 涉及现状 | 产出 |
+|---|------|----------|------|
+| A0 | Redis 高可用前置（哨兵/集群 + AOF） | 单点 Redis | 调度 SSOT 可用性基线 |
+| A1 | `RedisBlockingNotifier`（§6.2 步骤表：await/resolve + Lettuce 连接预算） | 新增 | 跨实例定向唤醒原语 |
+| A2 | HITL / Decision / Recovery await 渠道切换到 A1 | `HitlTokenRegistry` / `DecisionRegistry` 内存 `waiters` | S3 的 confirm/resolve 跨实例成立 |
+| A3 | Workflow 暂停 / 消息锁 → Redis | `WorkflowPauseService.byMessage`、`GenerationRegistry.messageLocks`（内存 Map） | 暂停/锁跨实例 |
+| A4 | 工具取消 / Spawn 取消句柄 → Redis + 哨兵（对齐 §4.5 取消语义：弃 `agentRef`） | `CancellableToolRunRegistry` / `SpawnRunRegistry` / `AsyncToolRunRegistry` | S3 的 cancel 跨实例成立 |
+| A5 | `StepEventBridge` 去 static 化 + per-Activity 生命周期（§6.4 步骤表 1–2）；seq 约定定稿（Redis INCR，`sunshine:run:{runId}:seq`） | `StepEventBridge` static registry、`GenerationJob.seq` | 时间线跨机不乱序 |
+| A6 | Run 级 heartbeat / 孤儿检测 | 新增 | 前端「仍在跑」可信 |
+
+**Live 验证**：`verify_hitl_live.py`（confirm 打到非执行实例专项）· `verify_decision_live.py` · `verify_pause_resume_consistency.py` · `verify_sandbox_tool_cancel_live.py` · `verify_spawn_subagent_live.py`
+
+**出口判据**：S3 成立（cancel/confirm/resolve/Recovery 任意实例成功）；杀实例后 HITL/Decision 可续。
 
 ### 波次 B1 — Activity 骨架 + `WF_NODE`
 
-5. `ActivityScheduler`（Redis）+ Worker claim 循环  
-6. `WorkflowExecutor` 改为「单节点 Activity」；router 改 enqueue + Stream SSE  
-7. Live：`verify_workflow_studio_live` / 节点跨机专项  
+**目标**：S1/S2 对静态 Workflow 成立——节点级跨机调度 + 屏障聚合。
 
-**出口**：S1/S2 对静态 WF 成立。
+| # | 步骤 | 要点 |
+|---|------|------|
+| B1-1 | `ActivityScheduler` Redis 实现（§3.3 接口全集：enqueue / enqueueBatch / claim / heartbeat / complete / fail / onCompleted）+ Worker claim 循环 + lease 心跳 | 复用 `DistributedGenerationLock` 的锁/续期模式；lease Lua 终态 re-validate（§7） |
+| B1-2 | `WorkflowExecutor` 重构为「节点入队 + 领取」；`WF_NODE` 仅叶节点（§3.2 粒度红线）；loop/parallel/gateway 调度留 `WorkflowScheduler` | complete 时算后继、`enqueueBatch` |
+| B1-3 | router 改「建 Run + enqueue 首节点 + SSE 读 Stream」（§4.1） | 删「HTTP 透传整段执行」 |
+| B1-4 | 幂等与 SSE 去重折叠落地（§7 双写防范 1–3） | 节点版本号 + `activityId` 去重 |
+| B1-5 | `agent.activity.enabled` 灰度开关（§11）+ 回队 Stream 提示（§6.5） | WF 先开，其余模式不动 |
+
+**Live 验证**：`verify_workflow_studio_live.py` · `verify_exclusive_gateway_live.py` · `verify_loop_live.py` · 节点跨机专项（node-1 在 Worker-A，node-2 在 Worker-B；杀 A 不影响已入队 node-2）
+
+**出口判据**：S1/S2 对静态 WF 成立；同一 Run 相邻节点 `workerId` 不同且无 SSE 重复/乱序。
 
 ### 波次 B2 — `AGENT_WORKER` + `AGENT_SUB`
 
-8. Harness 执行路径改为 enqueue Worker/Sub；取消对齐 activity cancel  
-9. Live：spawn / harness 跨机  
+**目标**：Harness Worker 与子 Agent 跨机；取消对齐 activity cancel。
+
+| # | 步骤 | 要点 |
+|---|------|------|
+| B2-1 | **上下文自足装配**：Activity 输入引用 = Redis 序列化引用（而非父进程对象）；Worker/SUB 独立走 `AssembledContext.forSubAgent()` + `skillId` → `PromptComposer`、工具白名单、L0–L3 装载 | 本波主要工作量；`AssembledContext.forSubAgent()` 语义不变 |
+| B2-2 | Harness 执行路径改 enqueue：Worker 任务 → `AGENT_WORKER`；spawn → `AGENT_SUB`（整次 spawn = 一个 Activity，粒度红线 §3.2） | handoff 双写规则不变，写入方为完成 Worker 的任意实例 |
+| B2-3 | 取消对齐 §4.5/§6.1：`activity:{id}:cancel` 哨兵检测 → `fail(cancelled)` → 终态经 Stream 回写 | 弃 `SpawnRunRegistry.agentRef` / 直写 GenerationJob 路径 |
+| B2-4 | 上下文压缩触发点迁移：Run 终态事件（原进程内收尾钩子）→ 跨机可达 | 保证 L1/L2/L3 在任意完成实例上触发一次 |
+
+**Live 验证**：`verify_spawn_subagent_live.py`（跨机取消专项）· `verify_planner_executor_live.py`（Worker 跨机）· `verify_taskboard_interrupt_live.py`
+
+**出口判据**：Worker/SUB 在非 router 实例执行；取消打到任意实例均生效且 SSE 终态正确。
 
 ### 波次 B3 — `PLAN_ROUND`
 
-10. Planner 循环 Activity 化；对齐 rebuild 预算与重规划  
-11. Live：`verify_planner_executor_live`（跨实例）  
+**目标**：Planner 循环 Activity 化，跨机屏障聚合。
 
-### 波次 C — 物理拆分与周边
+| # | 步骤 | 要点 |
+|---|------|------|
+| B3-1 | Planner 一次 ReAct run → `PLAN_ROUND` Activity；dispatch 波次 → `enqueueBatch(AGENT_WORKER)` + `onCompleted` 屏障 | 对齐 rebuild 单一循环；预算/重规划语义不变（§8.1 长负载档沿用） |
+| B3-2 | Planner 自判/重规划/综合回答在 `PLAN_ROUND` complete 前收束；`degraded_react` 降级路径（§7）接通 | 屏障失败 → 父级感知 → replan |
 
-12. 拆 `orchestrator-router` / `orchestrator-worker` / `context-service`  
-13. sandbox-service Redis 化；start.py 多实例；更新 CLAUDE.md 端口表  
+**Live 验证**：`verify_planner_executor_live.py`（Planner 与 Worker 不同实例）· `verify_decision_live.py`（Planner D12 跨实例 re-await）
 
-### 波次 D（可选）
+**出口判据**：S1/S2 对 pro 模式成立；波次屏障不依赖任何固定实例。
 
-14. `REACT_TURN` 细切；或 `ActivityScheduler` 换 Temporal，业务 Runner 不动  
+### 波次 C — 物理拆分与周边（须在 B1 验收后）
 
-**顺序约束**：A → B1 → B2/B3 → C；禁止未外置内存就拆进程；禁止未 Activity 化就按角色拆舰队。
+| # | 步骤 | 要点 |
+|---|------|------|
+| C1 | 拆 `orchestrator-router`(:8200) / `orchestrator-worker`(:8201) / `context-service`(:8202) | 职责边界按 §5；同一代码库按 profile 装配复用 |
+| C2 | BFF 下游改 `lb://sunshine-orchestrator-router`；gateway 路由同步 | 无需 sticky |
+| C3 | sandbox-service 句柄 Redis 化 + `sessionId→host`（多实例） | §9 |
+| C4 | `start.py` 多实例端口偏移 + `nacos_name+port` 精确 stop；`JVM_HEAP_BY_SERVICE` 登记新服务 | §9 |
+| C5 | CLAUDE.md 端口表 / 服务全景（§13）更新；文档归档 | — |
+
+**Live 验证**：全量 `verify_*_live.py` 回归 + S1–S5 全判据复测。
+
+### 波次 D（可选，不承诺排期）
+
+| # | 步骤 | 要点 |
+|---|------|------|
+| D1 | `REACT_TURN` 细切灰度（`fast` 默认仍单 Activity 包整段，§4.4） | 仅当 fast 跨机有真实需求 |
+| D2 | `ActivityScheduler` 换 Temporal，业务 Runner 不动 | 接口窄（§3.3）已预留 |
 
 ---
 
@@ -451,7 +519,10 @@ Notebook 键：`sunshine:plan:notebook:{sessionId}`（与 rebuild §5.1 v7 一�
 | SSE 与执行脱节导致「假死」 | Run 级聚合状态 + 队列积压指标；lease 回队要写 Stream 提示 |
 | Bridge/Timeline seq 跨机乱序 | seq 分配改 Redis INCR；禁止本机单调假设 |
 | **跨实例唤醒失效（S3）** | 弃内存 `CompletableFuture`；执行机 `BRPOP activity:{id}:gate` 定向阻塞，resolve 方 `LPUSH`（见 §6.2，勿用 pub/sub） |
+| **Lettuce 阻塞命令卡死共享连接** | 每条并发 `BRPOP` 等待占用一条专属连接；调大连接池 + `maxWait`，或改短超时轮询 gate key（见 §6.2 步骤 3） |
+| **lease 过期双跑 → SSE 幽灵事件 / 工具双副作用** | 终态写入前 re-validate lease（Lua）；SSE 读侧按 `activityId` + 幂等键去重折叠；工具幂等键（见 §7） |
 | **WF_NODE 节点过碎** | 仅叶节点切 Activity；loop/parallel/gateway 调度逻辑留 `WorkflowScheduler`（见 §3.2 粒度红线） |
+| **Redis 成为调度 SSOT 单点** | 波次 A 即要求 Redis 高可用（哨兵/集群 + AOF）；队列不可用时拒绝新 Run（§7），不静默降级 |
 | 过早物理拆分 | 波次 C 必须在 B1 验收后 |
 
 ---

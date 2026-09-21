@@ -100,13 +100,13 @@ class ConversationForkServiceTest {
                 List.of(msg("m1", 1, "user", "completed"),
                         msg("m2", 2, "assistant", "completed"),
                         msg("m3", 3, "user", "completed")));
-        when(conversationRepo.findByUserIdAndTenantIdAndTitleStartingWith("u1", "default", "报销流程 "))
+        when(conversationRepo.findByUserIdAndTenantIdAndTitleStartingWith(eq("u1"), eq("default"), anyString()))
                 .thenReturn(List.of());
 
         ChatConversationEntity fork = service.fork(SRC, "m2", "u1", "default");
 
         assertThat(fork.getKind()).isEqualTo("chat");
-        assertThat(fork.getTitle()).isEqualTo("报销流程 2");
+        assertThat(fork.getTitle()).isEqualTo("（1）报销流程");
         assertThat(fork.getForkedFromConvId()).isEqualTo(SRC);
         assertThat(fork.getForkedFromMsgId()).isEqualTo("m2");
         assertThat(fork.getCheckoutPath()).isNull();
@@ -162,19 +162,20 @@ class ConversationForkServiceTest {
     @Test
     void forkOfFork_usesBaseTitleWithoutStackingSuffix() {
         ChatConversationEntity source = conv("chat");
-        source.setTitle("报销流程 2");
+        source.setTitle("（2）报销流程");
         source.setForkedFromConvId("conv-earlier");
         ChatConversationEntity sibling = conv("chat");
-        sibling.setTitle("报销流程 2");
+        sibling.setTitle("（2）报销流程");
         when(conversationService.getOwned(SRC, "u1", "default")).thenReturn(source);
         when(messageRepo.findById("m1")).thenReturn(Optional.of(msg("m1", 1, "user", "completed")));
         when(messageRepo.findByConversationIdOrderBySeqAsc(SRC)).thenReturn(List.of(msg("m1", 1, "user", "completed")));
-        when(conversationRepo.findByUserIdAndTenantIdAndTitleStartingWith("u1", "default", "报销流程 "))
+        when(conversationRepo.findByUserIdAndTenantIdAndTitleStartingWith(eq("u1"), eq("default"), anyString()))
                 .thenReturn(List.of(sibling));
 
         ChatConversationEntity fork = service.fork(SRC, "m1", "u1", "default");
 
-        assertThat(fork.getTitle()).isEqualTo("报销流程 3");
+        // 源「（2）报销流程」剥前缀回归基名，同级已占用序号 2 → 新序号 3
+        assertThat(fork.getTitle()).isEqualTo("（3）报销流程");
     }
 
     private static ChatConversationEntity titled(String title) {
@@ -194,11 +195,11 @@ class ConversationForkServiceTest {
     }
 
     @Test
-    void nextForkTitle_firstBranchAppendsTwo() {
+    void nextForkTitle_firstBranchPrependsOne() {
         ChatConversationEntity source = conv("chat");
         source.setTitle("报销流程");
 
-        assertThat(forkWithSiblings(source, List.of()).getTitle()).isEqualTo("报销流程 2");
+        assertThat(forkWithSiblings(source, List.of()).getTitle()).isEqualTo("（1）报销流程");
     }
 
     @Test
@@ -207,21 +208,21 @@ class ConversationForkServiceTest {
         source.setTitle("报销流程");
 
         ChatConversationEntity fork = forkWithSiblings(source,
-                List.of(titled("报销流程"), titled("报销流程 2"), titled("报销流程 4")));
+                List.of(titled("（1）报销流程"), titled("（3）报销流程")));
 
-        assertThat(fork.getTitle()).isEqualTo("报销流程 5");
+        assertThat(fork.getTitle()).isEqualTo("（4）报销流程");
     }
 
     @Test
     void nextForkTitle_forkSourceRegressesToBaseName() {
         ChatConversationEntity source = conv("chat");
-        source.setTitle("报销流程 2");
+        source.setTitle("（1）报销流程");
         source.setForkedFromConvId("conv-earlier");
 
-        // 基名回归「报销流程」：候选仍是「报销流程 2」，而非叠加成「报销流程 2 2」
-        ChatConversationEntity fork = forkWithSiblings(source, List.of(titled("报销流程")));
+        // 基名回归「报销流程」：候选是「（1）报销流程」，而非叠加成「（2）（1）报销流程」
+        ChatConversationEntity fork = forkWithSiblings(source, List.of(titled("（1）报销流程")));
 
-        assertThat(fork.getTitle()).isEqualTo("报销流程 2");
+        assertThat(fork.getTitle()).isEqualTo("（2）报销流程");
     }
 
     @Test
@@ -229,7 +230,7 @@ class ConversationForkServiceTest {
         ChatConversationEntity source = conv("chat");
         source.setTitle("季度报告 2026");
 
-        assertThat(forkWithSiblings(source, List.of()).getTitle()).isEqualTo("季度报告 2026 2");
+        assertThat(forkWithSiblings(source, List.of()).getTitle()).isEqualTo("（1）季度报告 2026");
     }
 
     @Test
@@ -238,10 +239,19 @@ class ConversationForkServiceTest {
         ChatConversationEntity source = conv("chat");
         source.setTitle(longTitle);
 
-        ChatConversationEntity fork = forkWithSiblings(source, List.of(titled(longTitle + " 2")));
+        ChatConversationEntity fork = forkWithSiblings(source, List.of(titled("（1）" + longTitle)));
 
         assertThat(fork.getTitle()).hasSizeLessThanOrEqualTo(128);
-        assertThat(fork.getTitle()).endsWith(" 3");
+        assertThat(fork.getTitle()).startsWith("（2）");
+    }
+
+    @Test
+    void nextForkTitle_renamedForkNotCounted() {
+        ChatConversationEntity source = conv("chat");
+        source.setTitle("报销流程");
+
+        // 用户改过名的 fork（基名不符）不计入递增链，首个分支序号仍为 1
+        assertThat(forkWithSiblings(source, List.of(titled("（1）别的名字"))).getTitle()).isEqualTo("（1）报销流程");
     }
 
     @Test

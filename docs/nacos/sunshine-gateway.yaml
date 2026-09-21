@@ -45,6 +45,14 @@ spring:
         connect-timeout: 10000
         response-timeout: 360s
       routes:
+        # MinIO 图片同源代理（回显走 GET，绕开 /api/** 登录拦截）：
+        # https 页面加载 http 对象地址会被 mixed-content 拦截，前端展示统一转 /minio-images 相对路径
+        - id: minio-images
+          uri: http://ecs4c16g:9000
+          predicates:
+            - Path=/minio-images/**
+          filters:
+            - RewritePath=/minio-images/(?<segment>.*), /${segment}
         # 健康检查（StatusView 经 Gateway 统一探测，须在 /api/** 之前）
         - id: health-auth
           uri: lb://sunshine-auth

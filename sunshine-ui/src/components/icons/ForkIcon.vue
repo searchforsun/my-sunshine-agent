@@ -8,19 +8,21 @@ withDefaults(
 </script>
 
 <template>
+  <!-- 会话分叉：源节点在下、两条分支在上（git-fork 造型），与 CopyToggleIcon 同视觉体系 -->
   <svg
     :width="size"
     :height="size"
-    viewBox="0 0 16 16"
+    viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
-    stroke-width="1.4"
+    stroke-width="2"
     stroke-linecap="round"
     aria-hidden="true"
   >
-    <path d="M4 2v5.5A2.5 2.5 0 0 0 6.5 10H12" />
-    <path d="M12 2v5.5A2.5 2.5 0 0 1 9.5 10H4" />
-    <circle cx="4" cy="2" r="1.6" stroke="none" fill="currentColor" />
-    <circle cx="12" cy="2" r="1.6" stroke="none" fill="currentColor" />
+    <circle cx="6" cy="5.5" r="2.5" />
+    <circle cx="18" cy="5.5" r="2.5" />
+    <circle cx="12" cy="18.5" r="2.5" />
+    <path d="M18 8v2a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V8" />
+    <path d="M12 11v5" />
   </svg>
 </template>

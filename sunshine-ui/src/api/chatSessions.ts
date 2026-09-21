@@ -142,6 +142,15 @@ export function useChatSessions(
     }
   }
 
+  /** 摘除活跃会话视图但不中断流：切新任务模式等场景，后台生成继续（与普通会话间切换同语义） */
+  function detachActive(): void {
+    if (activeId.value) {
+      const old = sessions.get(activeId.value)
+      if (old) unmountContainer(old)
+    }
+    activeId.value = null
+  }
+
   function ensureActive(id: string): void {
     if (activeId.value !== id) switchTo(id)
   }
@@ -697,7 +706,7 @@ export function useChatSessions(
 
   return {
     messages, streamRevision, loading, activeContainer, generationId,
-    switchTo, clearActive, ensureActive, send, sendInBackground, resume, reconnectStream, stop, clearSession,
+    switchTo, clearActive, detachActive, ensureActive, send, sendInBackground, resume, reconnectStream, stop, clearSession,
     cancelSpawnSubagent,
     cancelCancellableTool,
     getMessages, setMessages, destroySession, migrateSession,

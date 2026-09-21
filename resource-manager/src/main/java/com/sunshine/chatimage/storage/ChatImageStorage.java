@@ -18,6 +18,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -30,6 +31,10 @@ public class ChatImageStorage {
     private static final String PUBLIC_READ_POLICY = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["*"]},\
             "Action":["s3:GetObject"],"Resource":["arn:aws:s3:::%s/*"]}]}""";
+
+    /** 允许的 Content-Type 白名单（与 allowedExtensions 同口径，双维度校验防改后缀伪装） */
+    private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of(
+            "image/png", "image/jpeg", "image/webp", "image/gif");
 
     private final ChatImageProperties properties;
     private final MinioClient minioClient;
@@ -57,8 +62,13 @@ public class ChatImageStorage {
         }
     }
 
-    /** 类型与大小校验；sizeBytes 为待校验的字节数（调用方可先累计限流再落盘） */
+    /** 类型与大小校验；sizeBytes 为待校验的字节数（调用方可先累计限流再落盘）。
+     * <p>Content-Type 白名单拦住改后缀伪装（a.exe→a.png）：bucket public-read，任意文件入库即公网分发面 */
     public void validate(MultipartFile file, long sizeBytes) {
+        String contentType = file.getContentType() == null ? "" : file.getContentType().toLowerCase(Locale.ROOT);
+        if (!ALLOWED_CONTENT_TYPES.contains(contentType)) {
+            throw new BizException(ChatImageErrorCode.IMAGE_TYPE_UNSUPPORTED);
+        }
         String name = file.getOriginalFilename() == null ? "" : file.getOriginalFilename().toLowerCase(Locale.ROOT);
         boolean extOk = Arrays.stream(properties.getAllowedExtensions().split(","))
                 .anyMatch(name::endsWith);

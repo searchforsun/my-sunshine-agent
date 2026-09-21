@@ -57,10 +57,10 @@ agent:
         enabled: true
       subagent:
         enabled: true
-        # 子 Agent 轮数/墙钟按会话 kind 分档：chat=30轮/5min，task=90轮/30min（重活：沙箱编码/多步调研）；
+        # 子 Agent 轮数/墙钟按会话 kind 分档：chat=30轮/10min，task=90轮/30min（重活：沙箱编码/多步调研）；
         # 预定义 agent 自带 maxIters 时仍优先于档位值
         max-iters: 30
-        timeout-ms: 300000
+        timeout-ms: 600000
         task-max-iters: 90
         task-timeout-ms: 1800000
         # cancel-result → Catalog id=react.subagent.cancel-result
@@ -136,7 +136,6 @@ agent:
       fallback-react:
         enabled: true
       planner:
-        timeout-ms: 300000
         # v17：Planner 一次性 ReAct run，maxIters 兜底；60 轮 ≈ plan_submit(1) + dispatch×16 + await/task_status×多轮 + self_assess(1) + 综合回答
         max-iters: 60
       worker:
@@ -366,6 +365,8 @@ agent:
   generation:
     # 长任务（30min 子 Agent / 1h Worker）期间 Redis 元数据/事件流须存活可续连
     ttl-sec: 14400
+    # 终态后短 TTL：覆盖刷新续连窗口（默认 10min）后回收，防大事件流滞留至运行期 TTL
+    terminal-ttl-sec: 600
     # 订阅方全部断开后的孤儿宽限：覆盖 await 观察窗口（最长 900s）+ 浏览器重连间隙
     orphan-timeout-sec: 1200
     max-buffer-chunks: 10000
@@ -374,8 +375,8 @@ agent:
     max-chunk-chars: 32
     # SSE 心跳间隔：await 长等待静默期周期下发注释行保活（须小于 Gateway 最短空闲超时档 360s）
     heartbeat-interval-ms: 15000
-    # 长任务单轮 chunk 总量大（300 轮 think/tool 流），放宽裁剪上限防早裁丢续连段
-    max-stream-len: 60000
+    # 事件流字节预算（256MB）：spawnPrompt 类巨型事件使按条数裁剪失效，超限近似裁剪保留最近一半预算
+    max-stream-bytes: 268435456
     lock:
       enabled: true
       ttl-sec: 30

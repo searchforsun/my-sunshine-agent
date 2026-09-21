@@ -37,23 +37,39 @@ describe('mergeRestoredMessages', () => {
     expect(merged[merged.length - 1].role).toBe('assistant')
   })
 
-  it('分页窗口合并时不把窗口外的更早消息重复追加', () => {
-    // API 只返回最近窗口（seq 5-7），缓存全量（seq 1-7）：seq 1-4 不得被追加
+  it('分页窗口合并时背回窗口之下的连续前缀历史', () => {
+    // API 只返回最近窗口（seq 5-7），缓存含更早历史（seq 1-4）：
+    // 窗口之下是连续前缀，直接背回完整呈现，无需等触顶加载
     const windowApi = [
-      msg('m5', 'assistant', '第五', 5),
-      msg('m6', 'user', '第六', 6),
-      msg('m7', 'assistant', '第七', 7),
+      tmsg('m5', 'assistant', '第五', 5000, 5),
+      tmsg('m6', 'user', '第六', 6000, 6),
+      tmsg('m7', 'assistant', '第七', 7000, 7),
     ]
     const cached = [
-      msg('m1', 'user', '一', 1),
-      msg('m2', 'assistant', '二', 2),
-      msg('m3', 'user', '三', 3),
-      msg('m4', 'assistant', '四', 4),
+      tmsg('m1', 'user', '一', 1000, 1),
+      tmsg('m2', 'assistant', '二', 2000, 2),
+      tmsg('m3', 'user', '三', 3000, 3),
+      tmsg('m4', 'assistant', '四', 4000, 4),
       ...windowApi,
     ]
     const merged = mergeRestoredMessages(windowApi, cached)
-    expect(merged).toHaveLength(3)
-    expect(merged.map(m => m.id)).toEqual(['m5', 'm6', 'm7'])
+    expect(merged).toHaveLength(7)
+    expect(merged.map(m => m.id)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'])
+  })
+
+  it('窗口范围内缺失的缓存消息不背回，防止已删数据复活', () => {
+    // API 窗口 seq 1/2/4（seq 3 已被删除），缓存残留 seq 3：位于窗口内，不得背回
+    const api = [
+      msg('m1', 'user', '一', 1),
+      msg('m2', 'assistant', '二', 2),
+      msg('m4', 'assistant', '四', 4),
+    ]
+    const cached = [
+      ...api,
+      msg('m3', 'user', '三(已删)', 3),
+    ]
+    const merged = mergeRestoredMessages(api, cached)
+    expect(merged.map(m => m.id)).toEqual(['m1', 'm2', 'm4'])
   })
 
   it('缓存存在 API 未返回的更高 seq 消息时按 seq 增量追加尾部', () => {

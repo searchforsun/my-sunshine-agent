@@ -43,25 +43,25 @@ model:
   crypto:
     aes-key: ${MODEL_AES_KEY}
 
-# 原 skill-manager 专属：MinIO 存储
+# 原 skill-manager 专属：MinIO 存储（凭据 env 注入，禁默认材料）
 skill:
   storage:
     type: minio
     base-dir: data/skills
     minio:
-      endpoint: http://ecs4c16g:9000
-      access-key: minioadmin
-      secret-key: minioadmin123
+      endpoint: ${MINIO_ENDPOINT:http://ecs4c16g:9000}
+      access-key: ${MINIO_ACCESS_KEY}
+      secret-key: ${MINIO_SECRET_KEY}
       bucket: sunshine-skills
 
-# 聊天图片上传：MinIO public-read，模型按 URL 直拉
+# 聊天图片上传：MinIO public-read，模型按 URL 直拉（凭据与 skill 存储共用同一 MinIO）
 chat-image:
   minio:
-    endpoint: http://ecs4c16g:9000
-    access-key: minioadmin
-    secret-key: minioadmin123
+    endpoint: ${MINIO_ENDPOINT:http://ecs4c16g:9000}
+    access-key: ${MINIO_ACCESS_KEY}
+    secret-key: ${MINIO_SECRET_KEY}
     bucket: sunshine-chat-images
-    public-endpoint: http://ecs4c16g:9000
+    public-endpoint: ${MINIO_PUBLIC_ENDPOINT:http://ecs4c16g:9000}
 
 # 原 desensitize 专属：脱敏规则（无 DB）
 desensitize:

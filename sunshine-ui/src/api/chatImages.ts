@@ -60,12 +60,13 @@ export async function uploadChatImage(file: File): Promise<string> {
 
 /**
  * MinIO 图片展示 URL：http 对象地址转同源代理相对路径。
- * 页面经 https（dev basicSsl / 生产网关）加载时，http 图片会被 mixed-content 拦截导致破图；
- * 对象存储无 TLS，故展示一律走 /minio-images 代理，落库与交付仍用原始 URL。
+ * 页面经 https 加载时，http 图片会被 mixed-content 拦截导致破图；
+ * 展示一律走 /minio-images 代理（gateway 路由，dev 经 Vite 同名代理），落库与交付仍用原始 URL。
+ * 代理路径挂 Gateway 基址：多网关部署时不指向错误 origin。
  */
 export function toMinioDisplayUrl(url: string): string {
   const marker = '/sunshine-chat-images/'
   const idx = url.indexOf(marker)
   if (idx === -1) return url
-  return `/minio-images${url.slice(idx)}`
+  return `${resolveBffStreamBase()}/minio-images${url.slice(idx)}`
 }

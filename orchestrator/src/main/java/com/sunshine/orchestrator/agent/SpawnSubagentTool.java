@@ -193,7 +193,7 @@ public class SpawnSubagentTool implements AgentTool {
                 : (subCfg.getMaxIters() > 0 ? subCfg.getMaxIters() : 30);
         long timeoutMs = isTaskKind
                 ? (subCfg.getTaskTimeoutMs() > 0 ? subCfg.getTaskTimeoutMs() : 600_000L)
-                : (subCfg.getTimeoutMs() > 0 ? subCfg.getTimeoutMs() : 300_000L);
+                : (subCfg.getTimeoutMs() > 0 ? subCfg.getTimeoutMs() : 600_000L);
         List<String> sameToolsAsMain = toolSetResolver.resolveDefaultTools(
                 audit.tenantId(), audit.conversationKind());
         String systemOverlay = resolveSubagentOverlay();

@@ -54,6 +54,10 @@ public class ChatCompletionRequest {
     @JsonProperty("session_model")
     private String sessionModel;
 
+    /** 会话思考深度（low|medium|high 等档位由 orchestrator 值域校验）；空则用注册表 request_extras 缺省 */
+    @JsonProperty("reasoning_effort")
+    private String reasoningEffort;
+
     /** 降级链切换模型时保留 tools / fallback 等字段 */
     public ChatCompletionRequest copyWithModel(String model) {
         ChatCompletionRequest copy = new ChatCompletionRequest();
@@ -69,6 +73,7 @@ public class ChatCompletionRequest {
         copy.setStreamOptions(this.streamOptions);
         copy.setCallSite(this.callSite);
         copy.setSessionModel(this.sessionModel);
+        copy.setReasoningEffort(this.reasoningEffort);
         return copy;
     }
 

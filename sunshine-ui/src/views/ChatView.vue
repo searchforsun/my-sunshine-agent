@@ -172,7 +172,7 @@ const {
   cancelSpawnSubagent,
   cancelCancellableTool,
   generationId,
-  ensureActive, getMessages, setMessages, migrateSession, destroySession, clearActive, getOrCreate,
+  ensureActive, getMessages, setMessages, migrateSession, destroySession, clearActive, detachActive, getOrCreate,
   applyHitlDecision,
   applyRecoveryDecision,
 } = useChatSessions(
@@ -509,7 +509,7 @@ const inputText = ref('')
 const message = useMessage()
 const { preference, setPreference, applyConversationPreference } = useExecutionMode()
 const { kbId, applyConversationKb } = useKbPreference()
-const { modelName, reasoningEffort, setModelName, setReasoningEffort, applyConversationModel, applyConversationEffort } = useModelPreference()
+const { modelName, reasoningEffort, setModelName, setGlobalDefaultEffort, applyConversationModel, applyConversationEffort } = useModelPreference()
 const {
   activeQueue,
   setActiveConversation: setActiveQueueConversation,
@@ -637,7 +637,9 @@ function onModelChange(next: string | null) {
 }
 
 function onReasoningEffortChange(next: 'minimal' | 'low' | 'medium' | 'high' | null) {
-  setReasoningEffort(next)
+  // 选择即全局默认（localStorage 持久化）：避免仅存内存导致刷新/切会话静默丢失；
+  // 内部同时更新当前生效 ref
+  setGlobalDefaultEffort(next)
   const convId = chatStore.currentId
   if (convId) chatStore.updateReasoningEffortLocal(convId, next)
 }
@@ -1492,12 +1494,20 @@ function startQueueItemEdit(item: QueuedMessage) {
     ? [...item.sendOptions.imageUrls] : []
 }
 
-/** 队列项编辑态加图：与 composer 共用上传链与上限口径 */
+/** 队列项编辑态加图：复用 composer 上传串行链（uploadChain），共享 4 张上限与并发防护口径 */
 async function addQueueEditImages(files: FileList | File[]) {
   if (queueEditingImages.value === null) return
+  const run = uploadChain.then(() => uploadQueueEditBatch(files))
+  // 链上吞掉拒绝（批内已 toast），避免后续批次被前批失败卡死
+  uploadChain = run.catch(() => { /* 已提示 */ })
+  await run
+}
+
+async function uploadQueueEditBatch(files: FileList | File[]) {
   const list = Array.from(files).filter(f => f.type.startsWith('image/'))
   if (!list.length) return
   const images = queueEditingImages.value
+  if (!images) return
   const remain = MAX_PENDING_IMAGES - images.length
   if (remain <= 0) { message.warning(`每条消息最多 ${MAX_PENDING_IMAGES} 张图片`); return }
   uploadingImages.value = true
@@ -1962,17 +1972,17 @@ watch(() => chatStore.currentId, async (newId, oldId) => {
         sessionSettledHtml.delete(oldId)
         dropQueuedQueue(oldId)
       } else if (!isValidConversationId(newId)) {
-        // 切到新对话/新任务模式（会话仍存在）：清理会话 DOM 状态；
-        // 队列保留在 localStorage，切回时按会话重建视图
-        destroySession(oldId)
+        // 切到新任务模式（会话仍存在）：落盘快照即可；会话对象与流保留，
+        // 销毁会 abort 在途 SSE 导致后台生成在前端「中断」
         sessionSettledHtml.delete(oldId)
       }
     }
   clearStreamRenderer()
   settledHtml.value = ''
-  // 切换为 null（如新任务模式）：额外调用 clearActive 确保 session 和 DOM 彻底清空
+  // 切到无会话视图（新任务模式等）：仅摘除活跃视图不断流，后台生成继续；
+  // 旧会话对象保留（switchTo 切回时恢复挂载），流结束由 onSessionEnd 落盘
   if (!isValidConversationId(newId)) {
-    clearActive()
+    detachActive()
     return
   }
   // 切换 DOM 立即响应：缓存消息先渲染到滚动区，同步贴底避免闪现，DB 查询后台更新
@@ -2035,7 +2045,6 @@ watch(keyboardInset, (val, prev) => {
       <SidebarToggle />
       <div class="header-inner">
         <h1 class="header-title">{{ sessionTitle }}</h1>
-        <span v-if="chatStore.current?.forkedFromConvId" class="chat-fork-tag">分叉</span>
         <span class="header-status" :title="`当前模式：${headerModeLabel}`">
           <NIcon :component="headerModeIcon" :size="14" />
           <span>{{ headerModeLabel }}</span>
@@ -2984,19 +2993,6 @@ watch(keyboardInset, (val, prev) => {
   gap: 6px;
   font-size: var(--sun-font-xs);
   color: var(--sun-text-muted);
-}
-
-/* 会话头部「分叉」标识：边框分区，与 header 同底色 */
-.chat-fork-tag {
-  flex-shrink: 0;
-  font-size: var(--sun-font-xs);
-  line-height: 1.4;
-  color: var(--sun-text-muted);
-  background: var(--sun-black);
-  border: 1px solid var(--sun-border);
-  border-radius: 6px;
-  padding: 1px 6px;
-  user-select: none;
 }
 
 /* workspace task：分支选择器 */

@@ -16,6 +16,9 @@ class ChatImageStorageTest {
 
     private static ChatImageProperties props() {
         ChatImageProperties p = new ChatImageProperties();
+        p.getMinio().setEndpoint("http://ecs4c16g:9000");
+        p.getMinio().setAccessKey("test-access");
+        p.getMinio().setSecretKey("test-secret");
         p.getMinio().setPublicEndpoint("http://ecs4c16g:9000");
         return p;
     }
@@ -37,6 +40,21 @@ class ChatImageStorageTest {
         assertThatThrownBy(() -> storage.validate(file, 10))
                 .isInstanceOf(BizException.class)
                 .hasMessageContaining("不支持的图片类型");
+    }
+
+    @Test
+    void validateRejectsDisguisedExtensionWithImageName() {
+        // 改后缀伪装：文件名 .png 但 Content-Type 仍为二进制流 → 拒绝
+        MockMultipartFile file = new MockMultipartFile("file", "a.png", MediaType.APPLICATION_OCTET_STREAM_VALUE, new byte[1]);
+        assertThatThrownBy(() -> storage.validate(file, 10))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("不支持的图片类型");
+    }
+
+    @Test
+    void validateAcceptsImageContentTypeMatchingExtension() {
+        MockMultipartFile file = new MockMultipartFile("file", "a.png", MediaType.IMAGE_PNG_VALUE, new byte[1]);
+        storage.validate(file, 1);
     }
 
     @Test

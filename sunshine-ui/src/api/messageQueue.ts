@@ -63,7 +63,9 @@ const activeQueue = computed<QueuedMessage[]>(() => {
 })
 
 function enqueue(convId: string, text: string, sendOptions: SendOptions): boolean {
-  if (!convId || !text.trim()) return false
+  // 图片-only 消息（空文本 + 图片快照）合法：与 performSend 的图片-only 放行及后端占位契约一致
+  const hasImages = !!sendOptions.imageUrls?.length
+  if (!convId || (!text.trim() && !hasImages)) return false
   const list = queues.value[convId] ?? []
   if (list.length >= MAX_QUEUE_SIZE) return false
   queues.value[convId] = [

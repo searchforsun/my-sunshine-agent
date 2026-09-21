@@ -10,7 +10,7 @@
      无悬空 id）
   V4 校验拒绝：跨会话 messageId / 不存在 messageId / streaming 锚点 / 缺失 body / 空白 /
      数字 messageId（BFF 协变为字符串→消息不存在）→ HTTP 400 orch_fork_not_allowed
-  V5 task fork 文件态隔离：task 会话分叉后 checkoutPath 绑定独立 worktree（/workspace/wt-*）
+  V5 task fork 文件态共享：task 会话分叉后 checkoutPath 沿用源 worktree（/workspace/wt-*，不新建分支）
   V6 task_board 继承：快照 message_id 落前缀内则拷贝（新 id + 重映射 + 同 revision/items/时间戳），
      前缀外不拷贝
   V7 分支内续跑：在 completed 锚点分叉 → 子会话拷贝的 assistant 置 interrupted →
@@ -20,8 +20,7 @@
   1. 开关关闭：Nacos agent.fork.enabled=false → python scripts/sync_nacos.py
      → python scripts/start.py --restart orchestrator → 期望 400 orch_fork_not_allowed
      → 恢复 agent.fork.enabled=true 并重启 orchestrator
-  2. V5 沙箱文件语义：在沙箱抽屉确认新分支 fork-*、子会话内文件可见、
-     子会话改动不回写源 checkout、源会话新改动不进子 checkout
+  2. V5 沙箱文件语义：在沙箱抽屉确认子会话与源会话展示同一分支同一目录、文件互相可见
 
 V3/V6 说明：源会话的派生状态行（L1 / task_board）由脚本按真实消息 id 落库构造，用于确定性地
 覆盖「压缩点前后」「前缀内外」两种分叉点；分叉继承本身仍走真实 HTTP 链路。
@@ -269,7 +268,7 @@ def v1_chat_fork_basic() -> None:
     origin_rows = sql_rows(
         f"SELECT origin_msg_id FROM chat_message WHERE conversation_id='{sql_escape(child_id)}' ORDER BY seq ASC")
     origin_ok = [r[0] for r in origin_rows] == [m["id"] for m in prefix]
-    title_ok = child_conv.get("title") == f"{src_title} 2"
+    title_ok = child_conv.get("title") == f"（1）{src_title}"
     tag_ok = child_conv.get("forkedFromConvId") == src
     record("V1 chat fork 基础", all([ids_ok, seq_ok, body_ok, origin_ok, title_ok, tag_ok]),
            f"len={len(child_msgs)} ids={ids_ok} seq={seq_ok} body={body_ok} "
@@ -406,31 +405,32 @@ def v4_rejections() -> None:
 def v5_task_worktree_isolation() -> None:
     workspace_id = os.environ.get("FORK_WORKSPACE_ID")
     if not workspace_id:
-        record("V5 task fork 文件态隔离", False, "未设置 FORK_WORKSPACE_ID（task worktree 场景必填）")
+        record("V5 task fork 文件态共享", False, "未设置 FORK_WORKSPACE_ID（task worktree 场景必填）")
         return
     token, src, _ = setup_auth("task", workspace_id)
     stream_chat(token, src, content="只回答收到。")
     conv = fetch_conversation(token, src)
     anchor = last_assistant(conv)
     if not anchor:
-        record("V5 task fork 文件态隔离", False, "task 会话无 assistant 消息")
+        record("V5 task fork 文件态共享", False, "task 会话无 assistant 消息")
         return
     # task 详情窗口仅 5 条，仍需先观测锚点终态，否则分叉被 400 拒绝
     if not wait_message_status(token, src, anchor["id"], "completed"):
-        record("V5 task fork 文件态隔离", False, f"锚点未在超时内落库 completed: {anchor['id']}")
+        record("V5 task fork 文件态共享", False, f"锚点未在超时内落库 completed: {anchor['id']}")
         return
     resp = post_fork(token, src, {"messageId": anchor["id"]})
     if resp.status_code != 200:
-        record("V5 task fork 文件态隔离", False, f"fork HTTP {resp.status_code} {resp.text[:160]}")
+        record("V5 task fork 文件态共享", False, f"fork HTTP {resp.status_code} {resp.text[:160]}")
         return
     child_id = str(unwrap(resp.json()).get("id") or "")
     child_checkout = fetch_conversation(token, child_id).get("checkoutPath") or ""
     parent_checkout = conv.get("checkoutPath") or ""
-    distinct = bool(child_checkout) and child_checkout != parent_checkout
+    # 分支文件态沿用源 checkout：子会话绑定与源一致的 worktree 路径（不新建分支）
+    same_ok = bool(child_checkout) and child_checkout == parent_checkout
     worktree_ok = child_checkout.startswith("/workspace/wt-")
-    record("V5 task fork 文件态隔离", distinct and worktree_ok,
-           f"child_checkout={child_checkout} parent_checkout={parent_checkout or '(空)'} distinct={distinct}"
-           "（分支名 fork-* / 文件可见性 / 双向不回流见脚本头人工步骤）")
+    record("V5 task fork 文件态共享", same_ok and worktree_ok,
+           f"child_checkout={child_checkout} parent_checkout={parent_checkout or '(空)'} same={same_ok}"
+           "（文件可见性 / 源子共用同一分支见脚本头人工步骤）")
 
 
 def _task_board_probe(where: str) -> list[list[str]]:
@@ -540,7 +540,7 @@ def main() -> int:
     print(f"\n== 汇总: {len(RESULTS) - len(failed)}/{len(RESULTS)} PASS, 耗时 {time.time() - started:.0f}s ==")
     print("人工步骤（手动执行）："
           "① agent.fork.enabled=false → sync_nacos.py → start.py --restart orchestrator → 期望 400 → 恢复；"
-          "② V5 沙箱抽屉确认 fork-* 分支 / 文件可见 / 双向不回流")
+          "② V5 沙箱抽屉确认源/子会话同一分支同一目录、文件互相可见")
     if failed:
         print("FAIL: " + ", ".join(failed), file=sys.stderr)
         return 1

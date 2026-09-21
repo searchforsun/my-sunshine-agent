@@ -1,11 +1,9 @@
 package com.sunshine.orchestrator.conversation;
 
-import com.sunshine.common.core.exception.BizException;
 import com.sunshine.orchestrator.conversation.entity.ChatConversationEntity;
 import com.sunshine.orchestrator.conversation.entity.ChatMessageEntity;
 import com.sunshine.orchestrator.conversation.repo.ChatConversationRepository;
 import com.sunshine.orchestrator.conversation.repo.ChatMessageRepository;
-import com.sunshine.orchestrator.exception.OrchestratorErrorCode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -19,10 +17,7 @@ import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -36,14 +31,12 @@ class ForkMaterializerTest {
     private ChatConversationRepository conversationRepo;
     @Mock
     private ChatMessageRepository messageRepo;
-    @Mock
-    private ForkBranchResolver forkBranchResolver;
 
     private ForkMaterializer materializer;
 
     @BeforeEach
     void setUp() {
-        materializer = new ForkMaterializer(conversationRepo, messageRepo, forkBranchResolver);
+        materializer = new ForkMaterializer(conversationRepo, messageRepo);
         when(conversationRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(messageRepo.saveAll(any())).thenAnswer(inv -> inv.getArgument(0));
     }
@@ -66,7 +59,7 @@ class ForkMaterializerTest {
         f.setId(forkConvId);
         f.setUserId("u1");
         f.setTenantId("default");
-        f.setTitle("报销流程 2");
+        f.setTitle("（2）报销流程");
         f.setForkedFromConvId(SRC);
         f.setForkedFromMsgId("m1");
         f.setCreatedAt(Instant.now());
@@ -93,24 +86,23 @@ class ForkMaterializerTest {
     }
 
     @Test
-    void taskKind_bindsIndependentWorktreeAndSavesForkTwice() {
+    void taskKind_keepsSourceCheckoutPathWithoutSecondSave() {
         ChatConversationEntity src = source("task");
         src.setCheckoutPath("/workspace/wt-source");
         ChatConversationEntity target = fork("fork1");
+        target.setCheckoutPath("/workspace/wt-source");
         List<ChatMessageEntity> copies = List.of(copy("new1", "m1", 1), copy("new2", "m2", 2));
-        when(forkBranchResolver.resolve(any(), any(), any(), any(), any())).thenReturn("/workspace/wt-forked");
 
         ChatConversationEntity result = materializer.materialize(src, target, copies, "u1", "default");
 
         assertThat(result).isSameAs(target);
-        assertThat(result.getCheckoutPath()).isEqualTo("/workspace/wt-forked");
-        verify(forkBranchResolver).resolve("ws1", "/workspace/wt-source", "u1", "default", "fork1");
+        assertThat(result.getCheckoutPath()).isEqualTo("/workspace/wt-source");
         verify(messageRepo).saveAll(copies);
-        verify(conversationRepo, times(2)).save(target);
+        verify(conversationRepo).save(target);
     }
 
     @Test
-    void chatKind_neverResolvesWorktree() {
+    void chatKind_materializesWithoutCheckout() {
         ChatConversationEntity src = source("chat");
         ChatConversationEntity target = fork("fork1");
 
@@ -118,7 +110,6 @@ class ForkMaterializerTest {
                 "u1", "default");
 
         assertThat(result.getCheckoutPath()).isNull();
-        verify(forkBranchResolver, never()).resolve(any(), any(), any(), any(), any());
         verify(conversationRepo).save(target);
     }
 
@@ -139,17 +130,5 @@ class ForkMaterializerTest {
         assertThat(saved.getStatus()).isEqualTo(MessageStatus.COMPLETED);
         assertThat(saved.getUsageJson()).isEqualTo("{\"totalTokens\":7}");
         assertThat(saved.getContentBlocks()).isEqualTo("[{\"type\":\"text\"}]");
-    }
-
-    @Test
-    void worktreeFailure_propagatesLoudly() {
-        ChatConversationEntity src = source("task");
-        src.setCheckoutPath("/workspace/wt-source");
-        when(forkBranchResolver.resolve(any(), any(), any(), any(), any()))
-                .thenThrow(new BizException(OrchestratorErrorCode.FORK_NOT_ALLOWED));
-
-        assertThatThrownBy(() -> materializer.materialize(src, fork("fork1"),
-                List.of(copy("new1", "m1", 1)), "u1", "default"))
-                .isInstanceOf(BizException.class);
     }
 }

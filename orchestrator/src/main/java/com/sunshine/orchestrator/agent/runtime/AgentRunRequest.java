@@ -84,16 +84,6 @@ public record AgentRunRequest(
                 conversationKind, triggeredSkillIds, imageUrls);
     }
 
-    /** 本轮已触发 skill 集（MAIN；skill-sticky S-T） */
-    public AgentRunRequest withTriggeredSkillIds(List<String> triggeredSkillIds) {
-        return new AgentRunRequest(
-                role, runId, parentRunId, memory, query, injectedBlocks, userId, tenantId,
-                assistantMessageId, skillId, toolWhitelist, systemOverlay, maxIters, timeline,
-                reactRestart, harnessPromptId, conversationId, checkpointThinkIteration,
-                kbScope, dataScopeJson, permissionsJson, modelConfigJson, modelOverride, reasoningEffort,
-                conversationKind, triggeredSkillIds, imageUrls);
-    }
-
     /** 本轮聊天图片 URL（仅 MAIN；组装时经 ChatImageDeliveryResolver 转换为多模态块） */
     public AgentRunRequest withImageUrls(List<String> imageUrls) {
         return new AgentRunRequest(
@@ -482,15 +472,5 @@ public record AgentRunRequest(
                 null,
                 null,
                 null);
-    }
-
-    /** 替换 Worker skillId（Planner 会话/任务指定技能；现状默认 null） */
-    public AgentRunRequest withSkillId(String skillId) {
-        return new AgentRunRequest(
-                role, runId, parentRunId, memory, query, injectedBlocks, userId, tenantId,
-                assistantMessageId, skillId, toolWhitelist, systemOverlay, maxIters, timeline,
-                reactRestart, harnessPromptId, conversationId, checkpointThinkIteration,
-                kbScope, dataScopeJson, permissionsJson, modelConfigJson, modelOverride, reasoningEffort,
-                conversationKind, triggeredSkillIds, imageUrls);
     }
 }

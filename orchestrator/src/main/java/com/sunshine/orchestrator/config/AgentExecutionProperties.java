@@ -75,7 +75,7 @@ public class AgentExecutionProperties {
             /** chat 档：单 run 轮数上限 */
             private int maxIters = 30;
             /** chat 档：单 run 墙钟 */
-            private long timeoutMs = 300_000L;
+            private long timeoutMs = 600_000L;
             /** task 档：重活（沙箱编码/多步调研）轮数翻倍 */
             private int taskMaxIters = 60;
             /** task 档：墙钟翻倍 */
@@ -86,8 +86,8 @@ public class AgentExecutionProperties {
         public static class Decision {
             /** D21：默认关，Live/灰度再开 */
             private boolean enabled = false;
-            /** 等待用户作答超时（秒）；<=0 表示无限等待，仅用户作答/跳过/停止会话结束 */
-            private int timeoutSec = 0;
+            /** 等待用户作答墙钟（秒）；<=0 表示无限等待，仅用户作答/跳过/停止会话结束 */
+            private int timeoutSec = 1800;
         }
 
         @Data
@@ -180,7 +180,6 @@ public class AgentExecutionProperties {
 
         @Data
         public static class Planner {
-            private long timeoutMs = 300_000L;
             /** Planner 自身 ReAct 轮数上限（v17：Planner 一次性 run，maxIters 兜底；SSOT：Nacos agent.execution.harness.planner.max-iters） */
             private int maxIters = 30;
         }

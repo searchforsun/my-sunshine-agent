@@ -3,6 +3,7 @@ package com.sunshine.orchestrator.conversation;
 import com.sunshine.common.core.exception.BizException;
 import com.sunshine.orchestrator.audit.AuditService;
 import com.sunshine.orchestrator.exception.OrchestratorErrorCode;
+import com.sunshine.orchestrator.model.ReasoningEffortValues;
 import com.sunshine.orchestrator.conversation.dto.ConversationPageDto;
 import com.sunshine.orchestrator.conversation.dto.ConversationDetailDto;
 import com.sunshine.orchestrator.conversation.dto.ConversationSearchDto;
@@ -31,7 +32,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 @Slf4j
@@ -346,15 +346,12 @@ public class ConversationService {
         conversationRepo.save(conv);
     }
 
-    /** 思考深度值域（OpenAI reasoning_effort；null=跟随注册表 request_extras 缺省） */
-    private static final Set<String> REASONING_EFFORT_VALUES = Set.of("minimal", "low", "medium", "high");
-
     /** 记录本会话思考深度；非法值拒绝（防脏数据落库），空串视为清除 */
     @Transactional
     public void updateReasoningEffort(String id, String userId, String tenantId, String reasoningEffort) {
         ChatConversationEntity conv = getOwned(id, userId, tenantId);
         String normalized = StringUtils.hasText(reasoningEffort) ? reasoningEffort.strip() : null;
-        if (normalized != null && !REASONING_EFFORT_VALUES.contains(normalized)) {
+        if (normalized != null && !ReasoningEffortValues.ALL.contains(normalized)) {
             throw new BizException(OrchestratorErrorCode.INVALID_CHAT_REQUEST);
         }
         conv.setReasoningEffort(normalized);

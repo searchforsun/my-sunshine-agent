@@ -229,17 +229,22 @@ export function mergeRestoredMessages(api: ChatMessage[], cached: ChatMessage[] 
     if (a.id) byId.delete(a.id)
   }
 
-  // 本地缓存可能比 API 多出「后端尚未落库的最新消息」。
-  // 不能按 cached.slice(api.length) 追加——分页场景下 API 只返回最近窗口，会与缓存窗口重复。
-  // 分页去重：seq <= apiMaxSeq 的缓存消息属于更早历史窗口（由 loadHistory 负责），在此不再背回。
+  // 本地缓存可能比 API 多出两类消息，均背回：
+  // 1) 窗口之下的更早历史（seq < apiMinSeq）：与窗口连续的前缀，背回后切换会话即完整呈现，
+  //    无需等触顶 loadHistory；2) 窗口之上后端尚未落库的最新消息（seq > apiMaxSeq 或未分配 seq）。
+  // 窗口范围（apiMinSeq..apiMaxSeq）内缺失的 id 属已删除/异常数据，不背回，防止复活。
+  const apiMinSeq = api.reduce(
+    (min, m) => (typeof m.seq === 'number' ? Math.min(min, m.seq) : min),
+    Number.POSITIVE_INFINITY,
+  )
   const apiMaxSeq = api.reduce((max, m) => Math.max(max, m.seq ?? 0), 0)
   const mergedIds = new Set(merged.filter(m => m.id).map(m => m.id!))
   for (const c of cached) {
     if (!c.id || mergedIds.has(c.id)) continue
-    // 流式消息在 SSE 中仅分配 id、不分配 seq（seq 在后端 commitFinal 落库后才补齐）。
-    // 不能按 (seq ?? 0) <= apiMaxSeq 判断——会把「后端尚未落库」的最新缓存消息全部丢弃，
-    // 导致刷新时 API 仅返回旧窗口、本地最新消息反而丢失，须等后端落库后才显示。
-    if (typeof c.seq === 'number' && c.seq <= apiMaxSeq) continue
+    // 流式消息在 SSE 中仅分配 id、不分配 seq（seq 在后端 commitFinal 落库后才补齐），按未落库最新消息保留
+    if (typeof c.seq === 'number'
+        && Number.isFinite(apiMinSeq)
+        && c.seq >= apiMinSeq && c.seq <= apiMaxSeq) continue
     merged.push(c)
   }
 

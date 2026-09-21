@@ -17,6 +17,8 @@ import io.agentscope.core.model.ExecutionConfig;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
+
+import java.time.Duration;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -73,11 +75,14 @@ public class ReActAgentFactory {
                 .model(model)
                 .toolkit(toolkit)
                 .maxIters(maxIters)
-                // 工具执行配置：AS 2.0 静态默认给每个工具调用 5min 超时 + 失败重试 3 次，
-                // 会在 300s 整点中断 spawn/沙箱长命令等长工具且表象为「已取消」。
+                // AS 2.0 TOOL_DEFAULTS 工具超时 5min：spawn/沙箱长命令等长工具会在 300s 整点被
+                // Mono.timeout 切断并表象为「已取消」（内层超时先于项目层墙钟触发）。
                 // 工具墙钟由项目分层持有（spawn subagent.timeout-ms、async-tool.exec-wall-timeout-sec、
-                // harness.worker.timeout-ms），重试语义由各工具/客户端自持，故此处置空整层。
-                .toolExecutionConfig(ExecutionConfig.builder().build())
+                // harness.worker.timeout-ms），重试语义由各工具/客户端自持，故按工具族显式设长超时。
+                .toolExecutionConfig(ExecutionConfig.builder()
+                        .timeout(Duration.ofHours(2))
+                        .maxAttempts(1)
+                        .build())
                 .stateStore(stateStore)
                 .enablePendingToolRecovery(true)
                 .middlewares(middlewareFactory.sharedChain());

@@ -62,6 +62,12 @@
 | TD-221 | P2 | done | `ContextAdminService.verifyRebuild`（~200 行） | 抽为专类 `ContextRebuildVerifier`（@Component，注入 l1/l2/conversation/message 仓储 + TokenEstimator/ModelWindowCache/ModelSceneResolver）；`ContextAdminService` 回归 L1/L2/L3 CRUD 职责并移除 4 个失效依赖；Controller 直连新类；`ContextAdminRebuildCheckTest` 改测新类（8 用例全绿），行为零变化 |
 | TD-222 | P2 | done | `L3IngestService.ingest` 平行写路径 + 6 参死重载 | **真实 bug**：`ContextAdminService.reingest` 仅 task 会话开放，但调 6 参 `ingest` 硬编码 scene="chat"，被内部 `"chat".equals(sc)` 短路 → task 重建恒 'ingested=0'。修复：删 6 参死重载，reingest 改传 `conv.getKind()`（=task），恢复 task L3 body 重建；27 单测绿 |
 | TD-223 | P3 | done | `ContextAssembler.AssembleRequest` 5 个重载构造 | 收敛为单一 canonical 10 参构造：删除 4 个「兼容既有调用」缺省重载（P9 禁兼容性兜底）；生产 3 处（ChatStreamContextFactory×2 / ReactExecutor / HarnessPlanner）与测试 31 处调用点全部显式补全缺省值；`assemble_legacyConstructorDefaultsToChatScope` 随缺省语义消失而删除，`nonDefer` 测试更名为正向描述；ContextAssembler 三套测试 37 用例 + HarnessPlanner/ReactExecutor 全绿 |
+| TD-224 | P2 | open | `AgentRunRequest`(27 组件 record + 14 工厂重载) / `ExecutionStreamContext`(6 构造器) / `LlmGatewayClient`(重载链) | telescoping 重载链：每加会话级字段沿 `ChatController→ChatStreamContextFactory→ExecutionStreamContext→ReactExecutor→AgentRunRequest→ReActAgentRuntime→PromptComposeRequest` 穿 7 层；收敛参数对象/builder 属跨模块大改（2026-09-12 技术债清理侦察发现；本轮仅删 `withTriggeredSkillIds`/`withSkillId` 两个零调用死方法） |
+| TD-225 | P2 | open | `llm-gateway ModelRouter.resolveEffectiveModel` 兜底报错文案 ↔ `orchestrator ChatController.handleIllegalArgument` code 白名单 | 隐式字符串前缀耦合（`"不支持的模型"`）：错误语义应走结构化 errorKey 而非中文文案匹配（2026-09-12 侦察发现） |
+| TD-226 | P3 | open | 聊天图片对象无生命周期治理 | `sunshine-chat-images` public-read bucket 只增不减：无 TTL/清理任务，删会话不删对象；MinIO 变长期增长点（2026-09-12 侦察发现） |
+| TD-227 | P3 | open | `R.version` 契约未共享：前端 `toMinioDisplayUrl` 以 `'/sunshine-chat-images/'` 字面量匹配 bucket | bucket 改名需前后端同步；可由后端下发 displayUrl 前缀或共享常量（2026-09-12 侦察发现） |
+| TD-228 | P3 | open | 存量 UI 残留：ChatView 3 处 `--sun-surface`、`/* 占位注释锚点 */` 残注、抽屉 z-index 双源、`useViewportMode` 冗余 ref | 历史存量非本轮引入；下轮 UI 债 scope 一并清理（2026-09-12 侦察发现） |
+| TD-229 | P3 | open | ChatView 队列编辑图片仅文件名维度复用（`uploadQueueEditBatch` 与 composer 批次逻辑近似） | 两批处理循环可抽共享 helper；当前规模小暂不抽（2026-09-12 重构后记录） |
 
 ### 文档债
 
