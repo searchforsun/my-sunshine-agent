@@ -30,6 +30,25 @@ public final class PathJail {
         return mustBeUnder(normalize(raw), SKILLS, WORKSPACE);
     }
 
+    /** jail 内路径 → 容器内 POSIX 绝对路径（容器内路径与宿主 OS 无关） */
+    public static String toContainerPath(Path p) {
+        if (p.startsWith(SKILLS)) {
+            return joinPosix("/skills", SKILLS.relativize(p));
+        }
+        if (p.startsWith(WORKSPACE)) {
+            return joinPosix("/workspace", WORKSPACE.relativize(p));
+        }
+        return p.toString().replace('\\', '/');
+    }
+
+    private static String joinPosix(String root, Path rel) {
+        StringBuilder sb = new StringBuilder(root);
+        for (Path seg : rel) {
+            sb.append('/').append(seg);
+        }
+        return sb.toString();
+    }
+
     private static Path normalize(String raw) {
         if (raw == null || raw.isBlank()) {
             throw new IllegalArgumentException("path required");

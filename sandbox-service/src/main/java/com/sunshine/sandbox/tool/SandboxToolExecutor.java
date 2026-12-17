@@ -122,7 +122,7 @@ public class SandboxToolExecutor {
         int timeoutSec = resolveTimeoutSec(session, asInteger(args.get("timeout_sec")));
         ExecResult result = dockerCli.exec(
                 session.containerName(),
-                cwd.toString(),
+                PathJail.toContainerPath(cwd),
                 List.of("sh", "-lc", command),
                 Duration.ofSeconds(timeoutSec),
                 session.sessionId(),
