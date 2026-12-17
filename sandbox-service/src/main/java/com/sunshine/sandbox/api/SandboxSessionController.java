@@ -80,12 +80,22 @@ public class SandboxSessionController {
         return R.ok(fs.list(id, path));
     }
 
+    /** 递归列举指定目录下所有文件/目录的容器路径（扁平化索引） */
+    @GetMapping("/{id}/fs/index")
+    public R<FsNodeDto.FsIndexResponse> listFsIndex(
+            @PathVariable String id,
+            @RequestParam(value = "path", required = false, defaultValue = "/workspace") String path,
+            @RequestParam(value = "maxDepth", required = false, defaultValue = "64") int maxDepth) {
+        return R.ok(fs.listDeep(id, path, maxDepth));
+    }
+
     @GetMapping("/{id}/fs/content")
     public R<FsContentDto> readFs(
             @PathVariable String id,
             @RequestParam("path") String path,
-            @RequestParam(value = "maxChars", required = false, defaultValue = "200000") int maxChars) {
-        return R.ok(fs.readContent(id, path, maxChars));
+            @RequestParam(value = "maxChars", required = false, defaultValue = "200000") int maxChars,
+            @RequestParam(value = "offset", required = false, defaultValue = "0") int offset) {
+        return R.ok(fs.readContent(id, path, maxChars, offset));
     }
 
     @PostMapping("/{id}/tools/{name}")

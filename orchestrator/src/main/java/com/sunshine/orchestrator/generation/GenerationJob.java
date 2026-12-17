@@ -8,6 +8,7 @@ import com.sunshine.orchestrator.client.StreamToken;
 import com.sunshine.orchestrator.routing.ExecutionMode;
 import com.sunshine.orchestrator.util.StreamErrorMessages;
 import com.sunshine.orchestrator.config.AgentPauseProperties;
+import com.sunshine.orchestrator.config.VirtualThreadExecutors;
 import com.sunshine.orchestrator.conversation.GenerationFlushScheduler;
 import com.sunshine.orchestrator.conversation.MessageStatus;
 import com.sunshine.orchestrator.execution.WorkflowPauseService;
@@ -25,7 +26,6 @@ import org.springframework.util.StringUtils;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
-import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -106,7 +106,7 @@ public class GenerationJob {
     public void start(Flux<StreamToken> llmFlux, StringBuilder mysqlBuffer,
             Consumer<String> flushPartial, Runnable onComplete, Consumer<Throwable> onError) {
         start(llmFlux, mysqlBuffer, "", java.util.List.of(), flushPartial, onComplete, onError,
-                new AtomicReference<>(ExecutionMode.REACT));
+                new AtomicReference<>(ExecutionMode.FAST));
     }
 
     public void start(Flux<StreamToken> llmFlux, StringBuilder mysqlBuffer,
@@ -135,7 +135,7 @@ public class GenerationJob {
         Consumer<String> guardedFlush = guardFlush(flushPartial);
         AtomicLong lastFlush = new AtomicLong(0);
         llmSubscription = llmFlux
-                .subscribeOn(Schedulers.boundedElastic())
+                .subscribeOn(VirtualThreadExecutors.scheduler())
                 .subscribe(
                         chunk -> chunkEmitter.onChunk(chunk, mysqlBuffer, guardedFlush, lastFlush),
                         error -> finishOnce(() -> handleError(error, onError)),
@@ -143,10 +143,16 @@ public class GenerationJob {
                 );
     }
 
+    /** 续跑：预填中断前 content_blocks，终态落库与本轮新块合并 */
+    public void seedResumeContentBlocks(String contentBlocksJson) {
+        contentBlockAccumulator.seedMessageBlocks(
+                com.sunshine.orchestrator.processing.ContentBlocksJson.parse(contentBlocksJson));
+    }
+
     public void onSubscriberGone() {
         cancelOrphanTimer();
         orphanTimer = Mono.delay(Duration.ofSeconds(properties.orphanTimeoutSec()))
-                .subscribeOn(Schedulers.boundedElastic())
+                .subscribeOn(VirtualThreadExecutors.scheduler())
                 .subscribe(v -> {
                     if (!finished.get()) {
                         log.info("[GenerationJob] orphan-timeout fired genId={}", generationId);
@@ -197,7 +203,7 @@ public class GenerationJob {
         if (chunkEmitter == null) {
             if (thinkMapper == null) {
                 thinkMapper = new ThinkStepMapper(stepsBuffer, userQuery,
-                        new AtomicReference<>(ExecutionMode.REACT));
+                        new AtomicReference<>(ExecutionMode.FAST));
             }
             chunkEmitter = newChunkEmitter();
         }
@@ -223,7 +229,6 @@ public class GenerationJob {
             ProcessingStepLifecycleOps.pauseRunningWorkflowNodes(stepsBuffer, nodeId, skipNodeId);
         }
         ProcessingStepLifecycleOps.pauseRunningReactSteps(stepsBuffer);
-        ProcessingStepLifecycleOps.pauseRunningExpertSteps(stepsBuffer);
         StringBuilder mysqlBuffer = mysqlBufferRef;
         Consumer<String> flushPartial = directPartialFlush();
         if (chunkEmitter != null) {
@@ -267,7 +272,7 @@ public class GenerationJob {
                         s.startedAt(), null, null,
                         s.detail(), null, s.output(), s.result(),
                         System.currentTimeMillis(), s.label(), s.metadata(),
-                        s.contentBlocks(), s.subSteps()));
+                        s.contentBlocks(), s.subSteps(), s.stepSummary()));
             }
             return;
         }
@@ -322,13 +327,14 @@ public class GenerationJob {
         persistFinal(MessageStatus.FAILED, () -> onError.accept(error));
     }
 
-    /** commitFinal 含脱敏 block 调用，须在 boundedElastic 执行，避免 reactor 线程 IllegalStateException */
+    /** commitFinal 含脱敏 block 调用，须在虚拟线程执行，避免 reactor 线程 IllegalStateException */
     private void persistFinal(String status, Runnable afterPersist) {
         String buffered = bufferContent();
         String reasoning = bufferReasoning();
         contentBlockAccumulator.mergeIntoSteps(stepsBuffer);
         String steps = stepsJson();
         String contentBlocks = contentBlockAccumulator.messageBlocksJson();
+        final String usageJson = chunkEmitter != null ? chunkEmitter.lastUsageJson() : null;
         // ReAct 旁路 emitStreamToken 曾漏写 mysqlBuffer：用 content_blocks 回填，保证 content SSOT（L1/历史）
         final String content;
         if (!StringUtils.hasText(buffered)) {
@@ -340,11 +346,11 @@ public class GenerationJob {
         Mono.fromRunnable(() -> {
                     try {
                         if (flushLock == null || flushLock.isHeldByThisInstance(generationId)) {
-                            flushScheduler.commitFinal(messageId, content, reasoning, status, steps, contentBlocks);
+                            flushScheduler.commitFinal(messageId, content, reasoning, status, steps, contentBlocks, usageJson);
                         } else {
                             log.warn("[GenerationJob] 终态落库时 flush 锁已丢失，仍强制 commitFinal genId={} msg={}",
                                     generationId, messageId);
-                            flushScheduler.commitFinal(messageId, content, reasoning, status, steps, contentBlocks);
+                            flushScheduler.commitFinal(messageId, content, reasoning, status, steps, contentBlocks, usageJson);
                         }
                         afterPersist.run();
                     } finally {
@@ -353,7 +359,7 @@ public class GenerationJob {
                         }
                     }
                 })
-                .subscribeOn(Schedulers.boundedElastic())
+                .subscribeOn(VirtualThreadExecutors.scheduler())
                 .subscribe(
                         null,
                         e -> log.error("[GenerationJob] 落库失败 msg={} status={}: {}",

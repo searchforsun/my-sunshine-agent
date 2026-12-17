@@ -37,11 +37,12 @@ public class UpstreamOutputResolver {
     }
 
     private String resolveOutput(String nodeId, WorkflowContext ctx, WorkflowDefinition def) {
-        String direct = ctx.resolvePath(nodeId + ".output");
+        String direct = ctx.resolvePathString(nodeId + ".output");
         if (StringUtils.hasText(direct)) {
             return direct;
         }
-        String answer = ctx.node(nodeId).get("answer");
+        TypedValue answerVal = ctx.node(nodeId).get("answer");
+        String answer = answerVal != null ? answerVal.render() : null;
         if (StringUtils.hasText(answer)) {
             return answer;
         }
@@ -50,7 +51,7 @@ public class UpstreamOutputResolver {
             return "";
         }
         String displayName = resolveDisplayName(nodeId, def);
-        String line = promptCatalogHolder.requireText("plan-workflow.upstream-failure-line");
+        String line = promptCatalogHolder.requireText("workflow.upstream-failure-line");
         if (!StringUtils.hasText(line)) {
             return "（" + displayName + " 执行失败：" + failure.error() + "）";
         }

@@ -70,6 +70,24 @@ public class SpawnRunRegistry {
         log.debug("[SpawnRunRegistry] register runId={}", id);
     }
 
+    /**
+     * 用户取消子卡后的回调（如 AsyncToolRunRegistry.complete CANCELLED）。
+     * 须在 {@link #cancel} 成功 CAS 后触发一次。
+     */
+    public void bindOnUserCancel(String runId, Runnable action) {
+        if (!StringUtils.hasText(runId) || action == null) {
+            return;
+        }
+        Handle handle = byRunId.get(runId.strip());
+        if (handle == null) {
+            return;
+        }
+        handle.onUserCancel = action;
+        if (handle.cancelled.get()) {
+            fireOnUserCancel(handle);
+        }
+    }
+
     /** ReActAgentRuntime 创建 SUB agent 后绑定，供 cancel → interrupt */
     public void bindAgent(String runId, Agent agent) {
         if (!StringUtils.hasText(runId) || agent == null) {
@@ -126,7 +144,7 @@ public class SpawnRunRegistry {
         if (bridge != null) {
             List<StreamToken> tokens = bridge.cancel(SpawnSubagentLabels.afterCancel(), result);
             // 禁止回落 Hook 队列：MAIN 在 spawn tool.block 期间不 drain，会导致 UI 仍 running
-            if (!flushCancelToGeneration(handle.messageId, tokens)) {
+            if (!flushCancelTokens(handle, tokens)) {
                 log.warn("[SpawnRunRegistry] cancel SSE 未直达 GenerationJob runId={} messageId={}",
                         id, handle.messageId);
             }
@@ -135,8 +153,21 @@ public class SpawnRunRegistry {
         if (agent != null) {
             safeInterrupt(agent, id);
         }
+        fireOnUserCancel(handle);
         log.info("[SpawnRunRegistry] cancel runId={} messageId={}", id, handle.messageId);
         return true;
+    }
+
+    private static void fireOnUserCancel(Handle handle) {
+        Runnable action = handle.onUserCancel;
+        if (action == null || !handle.onUserCancelFired.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            action.run();
+        } catch (Exception e) {
+            log.warn("[SpawnRunRegistry] onUserCancel failed runId={}: {}", handle.runId, e.getMessage());
+        }
     }
 
     /**
@@ -152,11 +183,28 @@ public class SpawnRunRegistry {
             handle.cancelled.set(true);
         }
         List<StreamToken> tokens = bridge.cancel(SpawnSubagentLabels.afterCancel(), result);
-        String messageId = handle != null ? handle.messageId : null;
-        if (!flushCancelToGeneration(messageId, tokens)) {
+        if (!flushCancelTokens(handle, tokens)) {
             log.warn("[SpawnRunRegistry] flushCancelTerminal miss job runId={} messageId={}",
-                    runId, messageId);
+                    runId, handle != null ? handle.messageId : null);
         }
+    }
+
+    /**
+     * 取消终态下发：Worker 内 spawn 时经 worker 桥折叠进 {@code worker-{taskId}.subSteps}
+     * （WorkerTimelineBridge.wrap 直刷父步快照，抽屉内子 Agent 卡更新为已取消，而非主时间线顶层）；
+     * 主 Agent spawn 直写 GenerationJob（tool.block 期间 Hook 队列不 drain，保证 UI 立即终态）。
+     */
+    private boolean flushCancelTokens(Handle handle, List<StreamToken> tokens) {
+        if (handle != null && tokens != null && !tokens.isEmpty()) {
+            String bridgeId = handle.mainBridgeId();
+            if (StringUtils.hasText(bridgeId) && bridgeId.startsWith("worker-")
+                    && StepEventBridge.hasSession(bridgeId)) {
+                StepEventBridge.emit(bridgeId, s -> tokens.forEach(s::enqueueAuxiliary));
+                return true;
+            }
+        }
+        String messageId = handle != null ? handle.messageId() : null;
+        return flushCancelToGeneration(messageId, tokens);
     }
 
     /** @return true 若已直写 GenerationJob */
@@ -217,6 +265,8 @@ public class SpawnRunRegistry {
         private final SpawnSubagentTimelineBridge timelineBridge;
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
         private final AtomicReference<Agent> agentRef = new AtomicReference<>();
+        private volatile Runnable onUserCancel;
+        private final AtomicBoolean onUserCancelFired = new AtomicBoolean(false);
 
         Handle(
                 String runId,

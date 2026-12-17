@@ -32,17 +32,18 @@ class SummaryStepLabelServiceTest {
     }
 
     @Test
-    void agentTemplates_useQueryPlaceholder() {
+    void agentTemplates_omitUserQuery() {
         String q = StepSummarizer.clipQuery("报销制度");
-        assertThat(SummaryStepLabels.agentBefore(q)).isEqualTo("理解「报销制度」，规划作答思路");
-        assertThat(SummaryStepLabels.agentActive(q)).isEqualTo("结合上下文分析「报销制度」");
+        assertThat(SummaryStepLabels.agentBefore(q)).isEqualTo("理解问题，规划作答思路");
+        assertThat(SummaryStepLabels.agentActive(q)).isEqualTo("结合上下文进行分析");
+        assertThat(SummaryStepLabels.agentBefore(q)).doesNotContain("报销制度");
     }
 
     @Test
     void ragAfter_withMetadata_usesDocTitlesOnly() {
         StepMetadata metadata = new StepMetadata(
                 3, List.of("公司请假流程规范"), null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null, null, null);
         String after = SummaryStepLabels.ragAfter("「项目预算审批流程」", "命中 0 条", metadata);
         assertThat(after).isEqualTo("找到 3 条参考片段，来源：公司请假流程规范");
     }

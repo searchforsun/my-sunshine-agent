@@ -5,7 +5,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.util.Locale;
-import java.util.Set;
 
 /**
  * L2 同 key 冲突：时间优先；constraint/fact 需达到更高覆盖置信门槛。
@@ -13,14 +12,17 @@ import java.util.Set;
 @Component
 public class L2ConflictMerger {
 
-    private static final Set<String> ELEVATED_KINDS = Set.of("constraint", "fact");
-
     public enum Decision {
         ACCEPT,
         REJECT
     }
 
-    public record Candidate(String kind, String key, String value, double confidence) {
+    public record Candidate(
+            String kind, String key, String value, double confidence, String background, String status) {
+        /** 4 参便捷构造：background=null、status="active"，兼容既有调用点。 */
+        public Candidate(String kind, String key, String value, double confidence) {
+            this(kind, key, value, confidence, null, "active");
+        }
     }
 
     public Decision decide(UserContextStateEntity existingActive, Candidate incoming, ContextProperties.L2 props) {
@@ -31,8 +33,8 @@ public class L2ConflictMerger {
             return Decision.ACCEPT;
         }
         ContextProperties.L2 l2 = props != null ? props : new ContextProperties.L2();
-        String kind = normalizeKind(incoming.kind());
-        if (ELEVATED_KINDS.contains(kind)) {
+        ContextKind kind = ContextKind.fromWire(incoming.kind());
+        if (kind != null && kind.elevatedOverwriteConfidence()) {
             double bar = Math.max(l2.getConstraintOverwriteConfidence(), existingActive.getConfidence());
             return incoming.confidence() >= bar ? Decision.ACCEPT : Decision.REJECT;
         }
@@ -42,11 +44,15 @@ public class L2ConflictMerger {
                 : Decision.REJECT;
     }
 
-    static String normalizeKind(String kind) {
-        return kind == null ? "" : kind.strip().toLowerCase(Locale.ROOT);
-    }
-
-    static boolean isElevatedKind(String kind) {
-        return ELEVATED_KINDS.contains(normalizeKind(kind));
+    /** todo 生命周期 status：仅 active/done/void；缺失或非法值默认 active。 */
+    public static String normalizeStatus(String status) {
+        if (!StringUtils.hasText(status)) {
+            return "active";
+        }
+        String s = status.strip().toLowerCase(Locale.ROOT);
+        return switch (s) {
+            case "done", "void" -> s;
+            default -> "active";
+        };
     }
 }

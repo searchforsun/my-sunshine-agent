@@ -12,8 +12,6 @@ import java.util.List;
  */
 public final class RoutingCatalogFixtures {
 
-    public static final String STRUCTURAL_ID = "routing-rule.structural-plan";
-    public static final String PEER_ID = "routing-rule.peer-phrase";
     public static final String REACT_POLICY_QA_ID = "routing-rule.react-policy-qa";
     public static final String FINANCE_SMART_ID = "routing-rule.rule-finance-smart-compliance";
     public static final String KNOWLEDGE_BUDGET_ID = "routing-rule.rule-knowledge-budget-travel";
@@ -34,24 +32,11 @@ public final class RoutingCatalogFixtures {
     public static List<PromptCatalogEntry> seedEntries() {
         List<PromptCatalogEntry> entries = new ArrayList<>();
         entries.addAll(promptTextSeeds());
-        entries.add(entry(STRUCTURAL_ID, "多步跨域→Plan", 100,
-                        "{\"matchType\":\"structural\",\"minDomainGroups\":2,"
-                                + "\"patterns\":[\"先.+再\",\"再.+(并|然后|接着)\",\"分步\",\"多步\","
-                                + "\"并对.+?(分析|审查|检查|评估)\",\"完整处理\",\"一套.+(分析|流程|处理)\"],"
-                                + "\"domainGroups\":{\"knowledge\":[\"制度\",\"检索\",\"知识库\",\"政策\",\"差旅办法\",\"报销规定\"],"
-                                + "\"finance\":[\"待审批\",\"报销\",\"财务\",\"付款\",\"单据\"],"
-                                + "\"analysis\":[\"合规\",\"分析\",\"审查\",\"对比\",\"评估\",\"结论\"]},"
-                                + "\"plan\":{\"mode\":\"plan-workflow\",\"params\":{}}}"));
-        entries.add(entry(PEER_ID, "Peer句式→协作", 90,
-                        "{\"matchType\":\"peer_phrase\","
-                                + "\"patterns\":[\"互相验证\",\"交叉审查\",\"多专家讨论\",\"分别分析并质疑\","
-                                + "\"两个角度.*审查\",\"专家.*分别.*审查\"],"
-                                + "\"plan\":{\"mode\":\"peer-collab\",\"params\":{}}}"));
-        entries.add(entry(REACT_POLICY_QA_ID, "制度咨询→React政策问答", 40,
+        entries.add(entry(REACT_POLICY_QA_ID, "制度咨询→绑定政策技能", 40,
                         "{\"matchType\":\"regex\",\"match\":\"any\","
                                 + "\"patterns\":[\"制度怎么说\",\"有没有规定\",\"差旅办法\",\"报销规定\","
                                 + "\"考勤制度\",\"人事制度\",\"能不能报(?!销进度)\",\"政策.*怎么规定\"],"
-                                + "\"plan\":{\"mode\":\"react\",\"params\":{\"reactPromptId\":\"react-prompt.policy-qa\"}}}"));
+                                + "\"plan\":{\"mode\":\"fast\",\"params\":{\"skill\":\"policy-qa\"}}}"));
         entries.add(entry(FINANCE_SMART_ID, "财务合规→finance-smart", 20,
                         "{\"matchType\":\"regex\",\"match\":\"any\","
                                 + "\"patterns\":[\"是否合规\",\"合规吗\",\"合不合规\",\"对比制度\"],"
@@ -76,7 +61,6 @@ public final class RoutingCatalogFixtures {
                 text("system-prompt", "system", "你是 Sunshine AI 测试助手。"),
                 text("mode-overlay.react", "mode-overlay", "react-mode-minimal"),
                 text("mode-overlay.react-restart", "mode-overlay", ""),
-                text("mode-overlay.direct", "mode-overlay", ""),
                 text("mode-overlay.workflow", "mode-overlay", ""),
                 text("mode-overlay.subagent", "mode-overlay", ""),
                 text("context.layer-prompt", "context", "context-layer-prompt"),
@@ -84,26 +68,15 @@ public final class RoutingCatalogFixtures {
                 text("context.current-user-marker", "context", "【当前提问 · 仅此作答】"),
                 text("scope-prompt", "scope", ""),
                 text("hitl.agent-prompt", "hitl", ""),
-                text("intent.classifier", "intent", "classifier-stub"),
-                text("planner.prompt", "planner", "planner-stub"),
+                text("intent.classifier.skill-agent", "intent", "classifier-track-a-stub"),
+                text("intent.classifier.workflow", "intent", "classifier-track-b-stub"),
                 text("answer.template", "answer",
                         "用户问题：{{start.userQuery}}\n\n上游数据：\n{{plan.upstream}}\n\n请汇总。"),
                 text("answer.overlay", "answer", ""),
-                text("rewrite.intent", "rewrite", "rewrite-intent-stub"),
-                text("rewrite.planner", "rewrite", "rewrite-planner-stub"),
-                json("rewrite.timeline", "rewrite",
-                        "{\"intent\":\"补全问句\",\"planner\":\"优化规划输入\"}"),
                 json("timeline.intent", "timeline",
-                        "{\"label\":\"识别意图\",\"before\":\"阅读{query}\","
-                                + "\"active\":\"正在分析{query}，匹配最佳处理方式\","
-                                + "\"default-after\":\"已完成对{query}的意图判断\","
-                                + "\"unmatched-after\":\"{query}将按「{detail}」处理\","
-                                + "\"modes\":{\"react\":{\"detail\":\"自主智能体\","
-                                + "\"after\":\"{query}将由自主智能体分析并作答\"},"
-                                + "\"plan-workflow\":{\"detail\":\"动态规划\","
-                                + "\"after\":\"{query}将动态规划多步执行\"},"
-                                + "\"peer-collab\":{\"detail\":\"多专家协作\","
-                                + "\"after\":\"{query}将由多专家协作交叉验证\"}}}"));
+                        "{\"label\":\"识别意图\",\"before\":\"识别用户意图\","
+                                + "\"active\":\"正在识别用户意图\","
+                                + "\"default-after\":\"已完成意图识别\"}"));
     }
 
     private static PromptCatalogEntry text(String id, String kind, String contentText) {

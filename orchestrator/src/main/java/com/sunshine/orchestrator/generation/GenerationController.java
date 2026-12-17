@@ -1,6 +1,9 @@
 package com.sunshine.orchestrator.generation;
 
 import com.sunshine.common.core.exception.BizException;
+import com.sunshine.orchestrator.agent.AsyncToolRunRegistry;
+import com.sunshine.orchestrator.agent.DecisionRegistry;
+import com.sunshine.orchestrator.agent.ResolveDecisionRequest;
 import com.sunshine.orchestrator.agent.SpawnRunRegistry;
 import com.sunshine.orchestrator.agent.StepEventBridge;
 import com.sunshine.orchestrator.config.AgentSandboxProperties;
@@ -17,13 +20,13 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
@@ -40,6 +43,8 @@ public class GenerationController {
     private final SpawnRunRegistry spawnRunRegistry;
     private final CancellableToolRunRegistry cancellableToolRunRegistry;
     private final AgentSandboxProperties sandboxProperties;
+    private final DecisionRegistry decisionRegistry;
+    private final AsyncToolRunRegistry asyncToolRunRegistry;
 
     @GetMapping("/generations/{id}")
     public Mono<GenerationStatusResponse> getStatus(
@@ -73,6 +78,47 @@ public class GenerationController {
             }
             return Map.of("status", GenerationStatus.INTERRUPTED.name());
         });
+    }
+
+    /**
+     * 用户提交 request_decision 选择题结果（与 cancelSubagent 同属 generation 交互面）。
+     */
+    @PostMapping("/generations/{id}/decisions/{token}/resolve")
+    public Mono<Map<String, Object>> resolveDecision(
+            @PathVariable("id") String id,
+            @PathVariable("token") String token,
+            @RequestBody(required = false) ResolveDecisionRequest body,
+            @RequestHeader("x-user-id") String userId,
+            @RequestHeader(value = "x-tenant-id", defaultValue = "default") String tenantId) {
+        return ReactiveBlocking.call(() -> {
+            streamService.assertOwned(id, userId, tenantId);
+            GenerationMeta meta = streamService.getMeta(id)
+                    .orElseThrow(() -> new BizException(OrchestratorErrorCode.GENERATION_NOT_FOUND));
+            DecisionRegistry.ResolveOutcome outcome;
+            boolean skip = body != null && Boolean.TRUE.equals(body.skip());
+            if (skip) {
+                outcome = decisionRegistry.skip(token, userId, meta.messageId());
+            } else {
+                outcome = decisionRegistry.resolve(
+                        token,
+                        body != null ? body.answers() : null,
+                        userId,
+                        meta.messageId());
+            }
+            return mapResolveOutcome(outcome);
+        });
+    }
+
+    /** ResolveOutcome → 成功体或 BizException（供单测断言错误码映射） */
+    static Map<String, Object> mapResolveOutcome(DecisionRegistry.ResolveOutcome outcome) {
+        return switch (outcome) {
+            case ACCEPTED -> Map.of("accepted", true);
+            case INVALID_CHOICE -> throw new BizException(OrchestratorErrorCode.DECISION_INVALID_CHOICE);
+            case INVALID_ANSWERS -> throw new BizException(OrchestratorErrorCode.DECISION_INVALID_ANSWERS);
+            case INPUT_REQUIRED -> throw new BizException(OrchestratorErrorCode.DECISION_INPUT_REQUIRED);
+            case EXPIRED -> throw new BizException(OrchestratorErrorCode.DECISION_EXPIRED);
+            case NOT_FOUND, FORBIDDEN -> throw new BizException(OrchestratorErrorCode.DECISION_NOT_FOUND);
+        };
     }
 
     /**
@@ -162,6 +208,9 @@ public class GenerationController {
             if (ok) {
                 String after = StringUtils.hasText(sandboxProperties.getCancelAfter())
                         ? sandboxProperties.getCancelAfter().strip() : "已取消";
+                // 唤醒 await；未知 runId 时 complete 为 no-op；不 bump stream epoch
+                asyncToolRunRegistry.complete(
+                        resolvedId, AsyncToolRunRegistry.Status.CANCELLED, after);
                 final String detail = expandDetail;
                 String emitBridge = StepEventBridge.activeMainBridge(messageId);
                 if (!StringUtils.hasText(emitBridge)) {
@@ -214,12 +263,7 @@ public class GenerationController {
         Flux<ServerSentEvent<String>> body;
         if (meta.status() == GenerationStatus.RUNNING || meta.status() == GenerationStatus.CREATED) {
             long subscribeAfter = lastEmittedSeq.get();
-            Flux<ServerSentEvent<String>> live = streamService.subscribe(generationId, subscribeAfter)
-                    .doOnNext(e -> lastEmittedSeq.set(e.seq()))
-                    .takeUntilOther(
-                            Flux.interval(Duration.ofMillis(50))
-                                    .filter(t -> isCaughtUpAndTerminal(generationId, lastEmittedSeq.get()))
-                                    .take(1))
+            Flux<ServerSentEvent<String>> live = streamService.subscribeToEnd(generationId, subscribeAfter)
                     .map(e -> sseWithId(String.valueOf(e.seq()), e.text()));
             body = Flux.concat(historical, live, doneMeta(meta.messageId(), generationId));
         } else {
@@ -234,18 +278,6 @@ public class GenerationController {
     private Flux<ServerSentEvent<String>> doneMeta(String messageId, String generationId) {
         return Flux.defer(() -> Flux.just(
                 sse(flushScheduler.metaMessage(messageId, resolveFinalStatus(generationId), false))));
-    }
-
-    private boolean isCaughtUpAndTerminal(String generationId, long lastEmittedSeq) {
-        return streamService.getMeta(generationId)
-                .map(meta -> {
-                    GenerationStatus status = meta.status();
-                    boolean terminal = status == GenerationStatus.COMPLETED
-                            || status == GenerationStatus.FAILED
-                            || status == GenerationStatus.INTERRUPTED;
-                    return terminal && lastEmittedSeq >= meta.lastSeq();
-                })
-                .orElse(false);
     }
 
     private String resolveFinalStatus(String generationId) {

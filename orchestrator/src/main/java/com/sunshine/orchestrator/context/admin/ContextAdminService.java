@@ -70,6 +70,9 @@ public class ContextAdminService {
                 .map(c -> new ConversationSummaryView(
                         c.getId(),
                         StringUtils.hasText(c.getTitle()) ? c.getTitle() : "新对话",
+                        StringUtils.hasText(c.getKind()) ? c.getKind() : "chat",
+                        c.getWorkspaceId(),
+                        c.getCheckoutPath(),
                         c.getCreatedAt(),
                         c.getUpdatedAt()))
                 .toList();
@@ -156,13 +159,14 @@ public class ContextAdminService {
             if (!StringUtils.hasText(body)) {
                 continue;
             }
-            history.add(SessionTurn.of(m.getId(), m.getRole(), body));
+            history.add(SessionTurn.fromMessage(m.getId(), m.getRole(), body, m.getSteps(),
+                    conv != null ? conv.getKind() : null));
             if (m.getCreatedAt() != null) {
                 times.put(m.getId(), m.getCreatedAt());
             }
         }
         List<L1WindowRowView> rows = L1WindowRowBuilder.build(
-                history, times, mid, far, updatedAt, nearN, midN);
+                history, times, mid, far, updatedAt, nearN, midN, new java.util.HashSet<>(folded));
         return new L1SnapshotView(
                 conv.getId(),
                 conv.getUserId(),
@@ -196,6 +200,7 @@ public class ContextAdminService {
         requireText(convId, "convId");
         ChatConversationEntity conv = conversationRepository.findById(convId)
                 .orElseThrow(() -> new BizException(CommonErrorCode.NOT_FOUND));
+        boolean chat = !"task".equals(conv.getKind());
         Map<String, String> roleByMsg = new HashMap<>();
         for (ChatMessageEntity m : messageRepository.findByConversationIdOrderBySeqAsc(convId)) {
             if (m != null && StringUtils.hasText(m.getId()) && StringUtils.hasText(m.getRole())) {
@@ -210,10 +215,16 @@ public class ContextAdminService {
         }
         List<L3EntryView> out = new ArrayList<>(chunks.size());
         for (HistoryRagClient.HistoryChunk c : chunks) {
+            // v28：对话面板仅展示 semantic 摘要层（body 原文层已退役，杜绝 user/assistant 零散块）；任务面板保留 body|process
+            if (chat && !"semantic".equals(c.layer())) {
+                continue;
+            }
             Instant created = c.createdAtMs() > 0 ? Instant.ofEpochMilli(c.createdAtMs()) : null;
+            // semantic 摘要为合成 msgId，无真实 role → 空 role（前端显示 Chunk）
+            String role = "semantic".equals(c.layer()) ? "" : roleByMsg.getOrDefault(c.msgId(), "");
             out.add(new L3EntryView(
                     c.msgId(),
-                    roleByMsg.getOrDefault(c.msgId(), ""),
+                    role,
                     c.chunkIndex(),
                     c.content(),
                     created,
@@ -231,6 +242,12 @@ public class ContextAdminService {
         requireText(convId, "convId");
         ChatConversationEntity conv = conversationRepository.findById(convId)
                 .orElseThrow(() -> new BizException(CommonErrorCode.NOT_FOUND));
+        // v28：对话（chat）L3 仅语义摘要层（body 原文层已退役），由对话链路 turn-pair 实时生成，
+        // 运维重建端点对 chat 无法离线重建语义摘要，直接提示（不写 body）。
+        if (!"task".equals(conv.getKind())) {
+            return new ReingestResultView(convId, 0,
+                    "对话 L3 已仅保留语义摘要层（不再索引原文 body），请经对话触发重建；任务会话可重新索引");
+        }
         List<ChatMessageEntity> messages = messageRepository.findByConversationIdOrderBySeqAsc(convId);
         int count = 0;
         for (ChatMessageEntity m : messages) {
@@ -256,7 +273,8 @@ public class ContextAdminService {
                     convId,
                     m.getId(),
                     body,
-                    createdAt);
+                    createdAt,
+                    conv.getKind());
             count++;
         }
         return new ReingestResultView(convId, count, "已提交重建，共 " + count + " 条");
@@ -275,7 +293,10 @@ public class ContextAdminService {
                 e.getExpiresAt(),
                 e.getSourceMsgId(),
                 e.getCreatedAt(),
-                e.getUpdatedAt());
+                e.getUpdatedAt(),
+                e.getScope(),
+                e.getWorkspaceId(),
+                e.getBackground());
     }
 
     private static String normalizeTenant(String tenantId) {

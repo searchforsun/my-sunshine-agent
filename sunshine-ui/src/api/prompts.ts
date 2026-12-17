@@ -10,7 +10,6 @@ export type PromptKind =
   | 'system'
   | 'mode-overlay'
   | 'react-fragment'
-  | 'react-prompt'
   | 'intent'
   | 'planner'
   | 'answer'
@@ -117,7 +116,7 @@ export interface RoutingValidateResponse {
 
 export interface RoutingDryRunResponse {
   matchedRuleId: string | null
-  wouldLlm: boolean
+  /** rule=同轨规则命中；l3=将走 L3 补绑定（不改模式） */
   stage: string | null
   plan?: {
     mode?: string
@@ -130,7 +129,6 @@ export const PROMPT_KIND_LABELS: Record<string, string> = {
   system: '系统',
   'mode-overlay': '模式叠加',
   'react-fragment': 'ReAct 片段',
-  'react-prompt': 'React 场景',
   react: 'ReAct 运行时',
   intent: '意图',
   planner: '规划',
@@ -141,10 +139,8 @@ export const PROMPT_KIND_LABELS: Record<string, string> = {
   memory: '记忆',
   scope: '范围',
   'routing-rule': '路由规则',
-  peer: '多专家',
-  expert: '专家协调',
   sandbox: '沙箱',
-  'plan-workflow': '动态规划',
+  rag: '知识库检索',
 }
 
 export function promptKindLabel(kind: string): string {
@@ -154,7 +150,6 @@ export function promptKindLabel(kind: string): string {
 /** 列表/详情展示用：去掉 Tab 内重复的 kind 前缀 */
 export function shortPromptId(id: string): string {
   if (id.startsWith('routing-rule.')) return id.slice('routing-rule.'.length)
-  if (id.startsWith('react-prompt.')) return id.slice('react-prompt.'.length)
   return id
 }
 
@@ -164,9 +159,6 @@ export function ensurePromptIdPrefix(id: string, kind: string): string {
   if (!trimmed) return trimmed
   if (kind === 'routing-rule' && !trimmed.startsWith('routing-rule.')) {
     return `routing-rule.${trimmed}`
-  }
-  if (kind === 'react-prompt' && !trimmed.startsWith('react-prompt.')) {
-    return `react-prompt.${trimmed}`
   }
   return trimmed
 }
@@ -268,14 +260,27 @@ export async function validateRoutingRules(
 
 export async function dryRunRouting(
   query: string,
-  includeL0Hints = false,
+  mode: string,
 ): Promise<RoutingDryRunResponse> {
   const res = await fetch(apiUrl('/api/prompts/routing/dry-run'), {
     method: 'POST',
     headers: { ...apiHeaders(), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, includeL0Hints }),
+    body: JSON.stringify({ query, mode }),
   })
   return parseApiResponse<RoutingDryRunResponse>(res)
+}
+
+function normalizePlanMode(raw: string | undefined | null): string {
+  if (!raw) return 'fast'
+  switch (raw) {
+    case 'workflow':
+      return 'workflow'
+    case 'fast':
+    case 'pro':
+      return raw
+    default:
+      return 'fast'
+  }
 }
 
 export function parseRoutingContentJson(raw: string | null | undefined): RoutingRuleContent {
@@ -286,7 +291,7 @@ export function parseRoutingContentJson(raw: string | null | undefined): Routing
       patterns: [],
       domainGroups: {},
       minDomainGroups: 2,
-      plan: { mode: 'react', workflowId: null, params: {} },
+      plan: { mode: 'fast', workflowId: null, params: {} },
     }
   }
   try {
@@ -300,7 +305,7 @@ export function parseRoutingContentJson(raw: string | null | undefined): Routing
         : {},
       minDomainGroups: typeof parsed.minDomainGroups === 'number' ? parsed.minDomainGroups : 2,
       plan: {
-        mode: parsed.plan?.mode || 'react',
+        mode: normalizePlanMode(parsed.plan?.mode),
         workflowId: parsed.plan?.workflowId ?? null,
         params: parsed.plan?.params ?? {},
       },
@@ -312,7 +317,7 @@ export function parseRoutingContentJson(raw: string | null | undefined): Routing
       patterns: [],
       domainGroups: {},
       minDomainGroups: 2,
-      plan: { mode: 'react', workflowId: null, params: {} },
+      plan: { mode: 'fast', workflowId: null, params: {} },
     }
   }
 }
@@ -325,30 +330,10 @@ export function serializeRoutingContent(content: RoutingRuleContent): string {
     domainGroups: content.domainGroups ?? {},
     minDomainGroups: content.minDomainGroups ?? 2,
     plan: {
-      mode: content.plan?.mode || 'react',
+      mode: content.plan?.mode || 'fast',
       workflowId: content.plan?.workflowId || null,
       params: content.plan?.params ?? {},
     },
   }
   return JSON.stringify(payload)
-}
-
-export function parseFragmentMeta(raw: string | null | undefined): {
-  attachTo: string
-  sortOrder: number
-} {
-  if (!raw?.trim()) return { attachTo: 'mode-overlay.react', sortOrder: 0 }
-  try {
-    const parsed = JSON.parse(raw) as { attachTo?: string; sortOrder?: number }
-    return {
-      attachTo: parsed.attachTo || 'mode-overlay.react',
-      sortOrder: typeof parsed.sortOrder === 'number' ? parsed.sortOrder : 0,
-    }
-  } catch {
-    return { attachTo: 'mode-overlay.react', sortOrder: 0 }
-  }
-}
-
-export function serializeFragmentMeta(attachTo: string, sortOrder: number): string {
-  return JSON.stringify({ attachTo, sortOrder })
 }

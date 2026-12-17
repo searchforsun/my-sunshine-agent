@@ -33,9 +33,13 @@ final class GenerationJobChunkEmitter {
     private final ThinkStepMapper thinkMapper;
     private final ContentBlockAccumulator contentBlockAccumulator;
     private volatile StringBuilder reasoningBufferRef;
+    /** usage 末帧：append 锁内写入、终态落库在锁外读取，故 volatile */
+    private volatile String lastUsageJson;
     private final GenerationStreamService streamService;
     private final GenerationFlushScheduler flushScheduler;
     private final GenerationProperties properties;
+    /** mysqlBuffer 已 flush 至的位置：flush 时只提交新增 delta，避免全量重写大字段 */
+    private final AtomicLong mysqlFlushedLen = new AtomicLong(0);
 
     GenerationJobChunkEmitter(
             String generationId,
@@ -77,8 +81,16 @@ final class GenerationJobChunkEmitter {
         }
     }
 
+    String lastUsageJson() {
+        return lastUsageJson;
+    }
+
     private void onChunkUnfolded(StreamToken token, StringBuilder mysqlBuffer,
             Consumer<String> flushPartial, AtomicLong lastFlush) {
+        if (token.isUsage()) {
+            emitMappedChunk(token, mysqlBuffer, flushPartial, lastFlush);
+            return;
+        }
         if (token.isSandboxSession()) {
             emitMappedChunk(token, mysqlBuffer, flushPartial, lastFlush);
             return;
@@ -146,6 +158,26 @@ final class GenerationJobChunkEmitter {
         }
     }
 
+    private final AtomicLong lastStepsFlush = new AtomicLong(0);
+
+    /**
+     * 步骤落库 throttle：HITL/Recovery 等待步立即落库（续跑阻塞期间需保持暂停快照）；
+     * 其余 ReAct 工具步按间隔增量落库，保证长任务执行中刷新时 DB 已含已输出步骤/推理，
+     * 不依赖前端 localStorage 缓存兜底。
+     */
+    void throttleStepsFlush() {
+        maybeFlushStepsForAwaitingInteraction();
+        long now = System.currentTimeMillis();
+        if (now - lastStepsFlush.get() >= stepsFlushIntervalMs()) {
+            lastStepsFlush.set(now);
+            flushScheduler.flushStepsPartial(messageId, ProcessingStepSerde.toPersistJson(stepsBuffer));
+        }
+    }
+
+    private long stepsFlushIntervalMs() {
+        return Math.max(properties.flushIntervalMs() * 10, 5000);
+    }
+
     void maybeFlushStepsForAwaitingInteraction() {
         boolean awaiting = stepsBuffer.stream().anyMatch(ProcessingStepLifecycleOps::isAwaitingInteractionStep);
         if (!awaiting) {
@@ -179,10 +211,16 @@ final class GenerationJobChunkEmitter {
                         flushScheduler.metaSandboxSession(token.text(), token.channel(), token.stepId()));
                 return;
             }
+            // usage 帧不写正文缓冲：seq 分配与 XADD 同锁原子，仅记录末帧供终态落库
+            if (token.isUsage()) {
+                lastUsageJson = token.text();
+                streamService.appendChunk(generationId, nextSeq, flushScheduler.metaUsage(token.text()));
+                return;
+            }
             if (token.isStep()) {
                 ProcessingStepMerger.upsert(stepsBuffer, token.step());
-                maybeFlushStepsForAwaitingInteraction();
                 streamService.appendChunk(generationId, nextSeq, flushScheduler.metaStep(token.step()));
+                throttleStepsFlush();
                 return;
             }
             if (token.isStepDelta()) {
@@ -194,6 +232,7 @@ final class GenerationJobChunkEmitter {
                         && (token.stepId() == null || !token.stepId().startsWith("node-"))) {
                     reasoningBufferRef.append(token.text());
                 }
+                throttleStepsFlush();
                 return;
             }
             if (token.isContentStart()) {
@@ -239,8 +278,13 @@ final class GenerationJobChunkEmitter {
     private void throttlePartialFlush(StringBuilder mysqlBuffer, Consumer<String> flushPartial, AtomicLong lastFlush) {
         long now = System.currentTimeMillis();
         if (now - lastFlush.get() >= properties.flushIntervalMs()) {
-            lastFlush.set(now);
-            flushPartial.accept(mysqlBuffer.toString());
+            long flushed = mysqlFlushedLen.get();
+            int len = mysqlBuffer.length();
+            if (len > flushed) {
+                lastFlush.set(now);
+                mysqlFlushedLen.set(len);
+                flushPartial.accept(mysqlBuffer.substring((int) flushed));
+            }
         }
     }
 

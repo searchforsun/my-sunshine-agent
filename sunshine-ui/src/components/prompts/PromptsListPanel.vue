@@ -12,8 +12,7 @@ function onToggle(item: PromptListItem, enabled: boolean) {
 }
 
 function onCreate() {
-  if (page.activeTab === 'routing') page.openCreateModal('routing')
-  else if (page.activeTab === 'react') page.openCreateModal('react')
+  if (page.activeTab === 'routing') page.openCreateModal()
 }
 
 const showKindTag = () => page.activeTab === 'system'
@@ -183,6 +182,7 @@ const showKindTag = () => page.activeTab === 'system'
   --n-border: 1px solid var(--sun-border) !important;
   --n-border-focus: 1px solid var(--sun-border-light) !important;
   --n-border-hover: 1px solid var(--sun-border-light) !important;
+  --n-border-disabled: 1px solid var(--sun-border) !important;
   --n-box-shadow-focus: none !important;
 }
 
@@ -283,12 +283,12 @@ const showKindTag = () => page.activeTab === 'system'
   padding: 1px 7px;
   border-radius: 4px;
   border: none !important;
-  background: color-mix(in srgb, var(--sun-text) 8%, transparent) !important;
+  background: color-mix(in srgb, var(--sun-text) 8%, var(--sun-black)) !important;
   color: var(--sun-text-secondary) !important;
   font-size: 11px;
   font-weight: 500;
   line-height: 1.4;
-  --n-color: color-mix(in srgb, var(--sun-text) 8%, transparent) !important;
+  --n-color: color-mix(in srgb, var(--sun-text) 8%, var(--sun-black)) !important;
   --n-text-color: var(--sun-text-secondary) !important;
   --n-border: none !important;
 }

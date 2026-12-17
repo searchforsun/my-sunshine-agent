@@ -45,7 +45,7 @@ class ThinkStepMapperTest {
     @Test
     void contentCompletesThink_reactDoesNotOpenGenerate() {
         List<ProcessingStep> steps = new ArrayList<>();
-        AtomicReference<ExecutionMode> mode = new AtomicReference<>(ExecutionMode.REACT);
+        AtomicReference<ExecutionMode> mode = new AtomicReference<>(ExecutionMode.FAST);
         ThinkStepMapper mapper = new ThinkStepMapper(steps, "hello", mode);
 
         mapper.map(StreamToken.reasoning("思考"));
@@ -76,7 +76,7 @@ class ThinkStepMapperTest {
     @Test
     void contentOnly_reactDoesNotOpenGenerate() {
         List<ProcessingStep> steps = new ArrayList<>(List.of(doneStep("intent")));
-        AtomicReference<ExecutionMode> mode = new AtomicReference<>(ExecutionMode.REACT);
+        AtomicReference<ExecutionMode> mode = new AtomicReference<>(ExecutionMode.FAST);
         ThinkStepMapper mapper = new ThinkStepMapper(steps, "hello", mode);
 
         List<StreamToken> mapped = mapper.map(StreamToken.content("直接回答"));
@@ -106,7 +106,7 @@ class ThinkStepMapperTest {
     @Test
     void reactContent_finishDoesNotOpenGenerate() {
         List<ProcessingStep> steps = new ArrayList<>(List.of(runningStep("think")));
-        AtomicReference<ExecutionMode> mode = new AtomicReference<>(ExecutionMode.REACT);
+        AtomicReference<ExecutionMode> mode = new AtomicReference<>(ExecutionMode.FAST);
         ThinkStepMapper mapper = new ThinkStepMapper(steps, "有哪些待审批报销", mode);
 
         List<StreamToken> mapped = mapper.map(StreamToken.content("回答正文"));
@@ -130,7 +130,7 @@ class ThinkStepMapperTest {
         List<ProcessingStep> steps = new ArrayList<>(List.of(
                 doneStep("think"),
                 doneStep("tool-sdk__sunshine-oa__list_oa_tasks@1")));
-        AtomicReference<ExecutionMode> mode = new AtomicReference<>(ExecutionMode.REACT);
+        AtomicReference<ExecutionMode> mode = new AtomicReference<>(ExecutionMode.FAST);
         ThinkStepMapper mapper = new ThinkStepMapper(steps, "查待办", mode);
 
         List<StreamToken> mapped = mapper.map(StreamToken.content("过渡语", "think"));
@@ -159,7 +159,7 @@ class ThinkStepMapperTest {
     @Test
     void reactMode_usesToolPlanningWording() {
         List<ProcessingStep> steps = new ArrayList<>(List.of(doneStep("intent")));
-        AtomicReference<ExecutionMode> mode = new AtomicReference<>(ExecutionMode.REACT);
+        AtomicReference<ExecutionMode> mode = new AtomicReference<>(ExecutionMode.FAST);
         ThinkStepMapper mapper = new ThinkStepMapper(steps, "个人所得税专项附加扣除怎么填", mode);
 
         applyMapped(mapper, steps, StreamToken.reasoning("规划填报步骤"));
@@ -168,7 +168,7 @@ class ThinkStepMapperTest {
                 .forEach(t -> ProcessingStepMerger.upsert(steps, t.step()));
 
         ProcessingStep think = steps.stream().filter(s -> "think".equals(s.id())).findFirst().orElseThrow();
-        assertThat(think.label()).isEqualTo("规划推理");
+        assertThat(think.label()).isEqualTo("深度思考");
         assertThat(think.summary().active()).contains("工具");
         assertThat(think.summary().after()).contains("工具");
     }
@@ -178,25 +178,7 @@ class ThinkStepMapperTest {
                 .forEach(t -> ProcessingStepMerger.upsert(steps, t.step()));
     }
 
-    @Test
-    void expertConsultationSynthesisDoesNotOpenThinkOrGenerate() {
-        List<ProcessingStep> steps = new ArrayList<>(List.of(
-                doneStep("intent"),
-                doneStep("expert-convene"),
-                doneStep("expert-policy-expert-s1"),
-                doneStep("expert-finance-expert-s1")));
-        AtomicReference<ExecutionMode> mode = new AtomicReference<>(ExecutionMode.PEER_COLLAB);
-        ThinkStepMapper mapper = new ThinkStepMapper(steps, "这笔报销是否合规", mode);
-
-        List<StreamToken> mapped = mapper.map(StreamToken.reasoning("汇总各专家观点"));
-        applyMapped(mapper, steps, StreamToken.content("最终结论"));
-
-        assertThat(mapped).isEmpty();
-        assertThat(steps.stream().noneMatch(s -> ThinkStepIds.isThinkStep(s.id()))).isTrue();
-        assertThat(steps.stream().noneMatch(s -> "generate".equals(s.id()))).isTrue();
-        assertThat(mapper.finish().stream().noneMatch(t -> t.isStep()
-                && ("generate".equals(t.step().id()) || ThinkStepIds.isThinkStep(t.step().id())))).isTrue();
-    }
+    
 
     @Test
     void stepDeltaWithNodeId_passesThroughToWorkflowNode() {
@@ -226,7 +208,7 @@ class ThinkStepMapperTest {
                 id, id, "running",
                 new StepSummary("before", "active", null),
                 1L, null, null, null, null, null, null,
-                System.currentTimeMillis(), id, null, null, null);
+                System.currentTimeMillis(), id, null, null, null, null);
     }
 
     private static ProcessingStep doneStep(String id) {
@@ -234,6 +216,6 @@ class ThinkStepMapperTest {
                 id, id, "done",
                 new StepSummary("before", "active", "after"),
                 1L, 2L, 1L, null, null, null, null,
-                System.currentTimeMillis(), id, null, null, null);
+                System.currentTimeMillis(), id, null, null, null, null);
     }
 }

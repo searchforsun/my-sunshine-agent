@@ -1,5 +1,7 @@
 package com.sunshine.orchestrator.plan;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.sunshine.common.workflow.WorkflowNodeType;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayDeque;
@@ -32,7 +34,7 @@ public final class PlanExecutionSchedule {
     /** 排他网关：运行时按边条件选中一臂并执行 pathNodeIds */
     public record ExclusiveArm(
             String targetNodeId,
-            PlanEdgeCondition condition,
+            PlanEdgeConditionGroup condition,
             boolean isDefault,
             List<String> pathNodeIds) {
         public ExclusiveArm {
@@ -172,7 +174,7 @@ public final class PlanExecutionSchedule {
     }
 
     private static final Set<String> ON_MAX_ITERATIONS = Set.of("fail_fast", "exit", "fallback_react");
-    private static final Set<String> LOOP_BODY_TYPES = Set.of("rag", "tool", "agent");
+    private static final Set<String> LOOP_BODY_TYPES = WorkflowNodeType.loopBodyTypeIds();
 
     /** loop 容器拓扑校验；通过返回 null */
     public static PlanValidationIssue validateLoopTopology(PlanJson plan) {
@@ -198,7 +200,7 @@ public final class PlanExecutionSchedule {
                 if (!LOOP_BODY_TYPES.contains(node.type())) {
                     return PlanValidationIssue.of(
                             PlanValidationCode.VALIDATION_FAILED,
-                            "loop 框内节点 " + node.id() + " 类型须为 rag/tool/agent");
+                            "loop 框内节点 " + node.id() + " 类型不在允许范围内");
                 }
                 if ("loop".equals(node.type())) {
                     return PlanValidationIssue.of(
@@ -287,8 +289,8 @@ public final class PlanExecutionSchedule {
     }
 
     private static PlanValidationIssue validateLoopConditionParams(PlanNode node) {
-        Map<String, String> p = node.params();
-        String maxRaw = p.getOrDefault("maxIterations", "3").strip();
+        Map<String, Object> p = node.params();
+        String maxRaw = paramStr(p, "maxIterations", "3").strip();
         int max;
         try {
             max = Integer.parseInt(maxRaw);
@@ -302,30 +304,61 @@ public final class PlanExecutionSchedule {
                     PlanValidationCode.VALIDATION_FAILED,
                     "loop 节点 " + node.id() + " 的 maxIterations 须在 1–5");
         }
-        String onMax = p.getOrDefault("onMaxIterations", "fail_fast").strip().toLowerCase();
+        String onMax = paramStr(p, "onMaxIterations", "fail_fast").strip().toLowerCase();
         if (!ON_MAX_ITERATIONS.contains(onMax)) {
             return PlanValidationIssue.of(
                     PlanValidationCode.VALIDATION_FAILED,
                     "loop 节点 " + node.id() + " 的 onMaxIterations 非法: " + onMax);
         }
-        String op = p.getOrDefault("condition.op", "").strip().toLowerCase();
-        String left = p.getOrDefault("condition.left", "").strip();
-        if (!StringUtils.hasText(op) || !StringUtils.hasText(left)) {
-            return PlanValidationIssue.of(
-                    PlanValidationCode.VALIDATION_FAILED,
-                    "loop 节点 " + node.id() + " 须配置 condition.op 与 condition.left");
+        // 新格式：conditions 数组 + conditionLogic
+        Object conditionsObj = p.get("conditions");
+        if (conditionsObj instanceof JsonNode conditionsNode
+                && conditionsNode.isArray() && !conditionsNode.isEmpty()) {
+            String logic = paramStr(p, "conditionLogic", "and").strip().toLowerCase();
+            if (!"and".equals(logic) && !"or".equals(logic)) {
+                return PlanValidationIssue.of(
+                        PlanValidationCode.VALIDATION_FAILED,
+                        "loop 节点 " + node.id() + " 的 conditionLogic 非法: " + logic);
+            }
+            for (JsonNode item : conditionsNode) {
+                String op = item.has("op") ? item.get("op").asText("").strip().toLowerCase() : "";
+                String left = item.has("left") ? item.get("left").asText("").strip() : "";
+                if (!StringUtils.hasText(op) || !StringUtils.hasText(left)) {
+                    return PlanValidationIssue.of(
+                            PlanValidationCode.VALIDATION_FAILED,
+                            "loop 节点 " + node.id() + " conditions 项须配置 op 与 left");
+                }
+                PlanValidationIssue opErr = validateLoopOp(node.id(), op,
+                        item.has("right") ? item.get("right").asText("") : "");
+                if (opErr != null) {
+                    return opErr;
+                }
+            }
+            return null;
         }
+        // 无 conditions -> 由其它校验保证（topology 校验已覆盖）
+        return null;
+    }
+
+    private static PlanValidationIssue validateLoopOp(String nodeId, String op, String right) {
+        // 算子集与 EdgeConditionEvaluator.matches 保持一致（in/not_in 除外——loop 条件
+        // 不支持集合判定，故此处拒绝）。新旧两种 conditions 形态共用此校验：旧格式
+        // condition.* 原仅允许 empty/not_empty/contains/eq，现放宽至全部算子，属
+        // 向后兼容的渐进增强（旧 plan 仍可通过校验，新 plan 可用 gt/lt 等）。
         if (!"empty".equals(op) && !"not_empty".equals(op)
-                && !"contains".equals(op) && !"eq".equals(op)) {
+                && !"contains".equals(op) && !"not_contains".equals(op)
+                && !"eq".equals(op) && !"not_eq".equals(op)
+                && !"gt".equals(op) && !"lt".equals(op)
+                && !"gte".equals(op) && !"lte".equals(op)) {
             return PlanValidationIssue.of(
                     PlanValidationCode.LOOP_CONDITION_OP,
-                    "loop " + node.id() + " 的 condition.op=" + op + " 非法");
+                    "loop " + nodeId + " 的 condition.op=" + op + " 非法");
         }
         if (("contains".equals(op) || "eq".equals(op))
-                && !StringUtils.hasText(p.getOrDefault("condition.right", "").strip())) {
+                && !StringUtils.hasText(right.strip())) {
             return PlanValidationIssue.of(
                     PlanValidationCode.VALIDATION_FAILED,
-                    "loop 节点 " + node.id() + " 的 condition.right 不能为空");
+                    "loop 节点 " + nodeId + " 的 condition.right 不能为空");
         }
         return null;
     }
@@ -414,23 +447,12 @@ public final class PlanExecutionSchedule {
         return List.copyOf(order);
     }
 
-    public static PlanEdgeCondition loopCondition(PlanNode loopNode) {
-        if (loopNode == null) {
-            return null;
-        }
-        Map<String, String> p = loopNode.params();
-        return new PlanEdgeCondition(
-                p.getOrDefault("condition.left", ""),
-                p.getOrDefault("condition.op", ""),
-                p.getOrDefault("condition.right", ""));
-    }
-
     public static int loopMaxIterations(PlanNode loopNode) {
         if (loopNode == null) {
             return 3;
         }
         try {
-            int n = Integer.parseInt(loopNode.params().getOrDefault("maxIterations", "3").strip());
+            int n = Integer.parseInt(paramStr(loopNode.params(), "maxIterations", "3").strip());
             return Math.max(1, Math.min(5, n));
         } catch (NumberFormatException e) {
             return 3;
@@ -441,7 +463,7 @@ public final class PlanExecutionSchedule {
         if (loopNode == null) {
             return "fail_fast";
         }
-        String v = loopNode.params().getOrDefault("onMaxIterations", "fail_fast").strip().toLowerCase();
+        String v = paramStr(loopNode.params(), "onMaxIterations", "fail_fast").strip().toLowerCase();
         return ON_MAX_ITERATIONS.contains(v) ? v : "fail_fast";
     }
 
@@ -866,5 +888,17 @@ public final class PlanExecutionSchedule {
             adj.computeIfAbsent(edge.to(), k -> new ArrayList<>()).add(edge.from());
         }
         return adj;
+    }
+
+    /** params Map<String,Object> 取字符串值（兼容 String/Number 字面量） */
+    private static String paramStr(Map<String, Object> params, String key, String def) {
+        if (params == null) {
+            return def;
+        }
+        Object v = params.get(key);
+        if (v == null) {
+            return def;
+        }
+        return v.toString();
     }
 }

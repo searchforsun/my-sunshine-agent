@@ -20,8 +20,14 @@ public class UserContextStateEntity {
     @Column(length = 32)
     private String id;
 
+    @Column(nullable = false, length = 16)
+    private String scope = "user";
+
     @Column(name = "user_id", nullable = false, length = 64)
     private String userId;
+
+    @Column(name = "workspace_id", length = 64)
+    private String workspaceId;
 
     @Column(name = "tenant_id", nullable = false, length = 32)
     private String tenantId = "default";
@@ -34,6 +40,22 @@ public class UserContextStateEntity {
 
     @Column(name = "state_value", nullable = false, columnDefinition = "TEXT")
     private String stateValue;
+
+    @Column(length = 256)
+    private String background;
+
+    /**
+     * 场景偏好作用域（authority §4.3）：{@code *} = 全局；或具体 {@code biz_scene}。
+     * 偏好装载经 biz_scene 白名单过滤；存量行为 {@code *}（全局）。
+     */
+    @Column(name = "biz_scene_scope", length = 64)
+    private String bizSceneScope = "*";
+
+    /**
+     * 偏好确认态（authority §4.3）：{@code confirmed}（默认可装载）| {@code inferred}（默认不装载）。
+     */
+    @Column(name = "confirm_status", length = 16)
+    private String confirmStatus = "confirmed";
 
     @Column(nullable = false)
     private double confidence;

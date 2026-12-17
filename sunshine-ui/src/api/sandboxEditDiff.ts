@@ -1,6 +1,6 @@
 /** 沙箱 write/edit 展开：结构化 editDiff metadata + write 全文 add 行 */
 
-export type SandboxDiffLineKind = 'del' | 'add' | 'ctx' | 'fold'
+export type SandboxDiffLineKind = 'del' | 'add' | 'ctx' | 'fold' | 'hunk'
 
 export type SandboxDiffLine = {
   kind: SandboxDiffLineKind
@@ -16,7 +16,7 @@ export type SandboxEditDiffMeta = {
 }
 
 function parseDiffLineKind(raw: unknown): SandboxDiffLineKind | null {
-  if (raw === 'del' || raw === 'add' || raw === 'ctx' || raw === 'fold') return raw
+  if (raw === 'del' || raw === 'add' || raw === 'ctx' || raw === 'fold' || raw === 'hunk') return raw
   return null
 }
 
@@ -38,16 +38,6 @@ export function linesFromEditDiffMeta(meta?: SandboxEditDiffMeta | null): Sandbo
     .map(line => parseDiffLine(line))
     .filter((line): line is SandboxDiffLine => line != null)
   return lines.length > 0 ? lines : null
-}
-
-export function formatDiffLinesAsText(lines: SandboxDiffLine[]): string {
-  return lines
-    .filter(l => l.kind !== 'fold')
-    .map(l => {
-      const p = l.kind === 'del' ? '-' : l.kind === 'add' ? '+' : ' '
-      return `${p}${l.text}`
-    })
-    .join('\n')
 }
 
 export function summarizeDiffCounts(lines: SandboxDiffLine[]): { add: number; del: number } {

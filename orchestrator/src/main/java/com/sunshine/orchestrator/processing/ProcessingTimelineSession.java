@@ -266,16 +266,13 @@ public final class ProcessingTimelineSession {
         completions.completePlanAt(after, detail, endedAt);
     }
 
-    public void beginPlanAwaitingApproval(String detail, StepMetadata metadata) {
-        completions.beginPlanAwaitingApproval(detail, metadata);
-    }
-
-    public void updatePlanApproval(StepMetadata metadata, String activeSummary) {
-        completions.updatePlanApproval(metadata, activeSummary);
-    }
-
     public void completeSkillLoad(String skillId) {
         completions.completeSkillLoad(skillId);
+    }
+
+    /** 带正文的 skill 步完成（L0 首现/动态加载统一，expandDetail 供前端下拉） */
+    public void completeSkillLoad(String skillId, String expandDetail) {
+        completions.completeSkillLoad(skillId, expandDetail);
     }
 
     public void updateTaskBoard(String stepId, String phase, String activeSummary, StepMetadata metadata) {
@@ -330,6 +327,11 @@ public final class ProcessingTimelineSession {
         think.beginReasoningRound(this::closeContentSegment);
     }
 
+    /** 首个 ThinkingBlock：按 beginReasoningRound 的 pending 意图开/复用 think */
+    public void ensureThinkOpen() {
+        think.ensureThinkOpen();
+    }
+
     public void endReasoningRound() {
         think.endReasoningRound();
     }
@@ -341,6 +343,11 @@ public final class ProcessingTimelineSession {
 
     public void ingestStreamingContentDelta(String delta) {
         think.ingestStreamingContentDelta(delta, this::enqueueAuxiliary);
+    }
+
+    /** think_summary 元工具结构化摘要 → 写入最近一轮 think 步 step_summary */
+    public void applyThinkStepSummary(String summary) {
+        think.applyThinkStepSummary(summary, this::enqueueAuxiliary);
     }
 
     public String contentSegmentBaseline() {

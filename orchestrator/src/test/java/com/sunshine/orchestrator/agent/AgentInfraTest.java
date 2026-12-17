@@ -34,12 +34,17 @@ class AgentInfraTest {
     @Test
     void dynamicToolkit_registersWhitelistedTools() throws Exception {
         RagTool ragTool = Mockito.mock(RagTool.class);
+        SpawnSubagentTool spawnSubagentTool = Mockito.mock(SpawnSubagentTool.class);
+        RequestDecisionTool requestDecisionTool = Mockito.mock(RequestDecisionTool.class);
+        AwaitToolRunTool awaitToolRunTool = Mockito.mock(AwaitToolRunTool.class);
+        AsyncStatusTool asyncStatusTool = Mockito.mock(AsyncStatusTool.class);
+        ThinkSummaryTool thinkSummaryTool = Mockito.mock(ThinkSummaryTool.class);
         GenericRemoteToolFactory remoteToolFactory = Mockito.mock(GenericRemoteToolFactory.class);
         ToolCatalogService toolCatalogService = Mockito.mock(ToolCatalogService.class);
         ToolSetResolver toolSetResolver = Mockito.mock(ToolSetResolver.class);
         AgentExecutionProperties executionProperties = new AgentExecutionProperties();
 
-        when(toolSetResolver.resolveReactTools("default")).thenReturn(List.of(
+        when(toolSetResolver.resolveDefaultTools("default", null)).thenReturn(List.of(
                 "search_knowledge", "sdk__sunshine-finance__list_my_expenses", "sdk__sunshine-oa__list_oa_tasks"));
 
         ToolCatalogEntry financeEntry = new ToolCatalogEntry(
@@ -55,6 +60,13 @@ class AgentInfraTest {
         when(toolCatalogService.isRagTool("sdk__sunshine-finance__list_my_expenses")).thenReturn(false);
         when(toolCatalogService.isRagTool("sdk__sunshine-oa__list_oa_tasks")).thenReturn(false);
         when(ragTool.getName()).thenReturn(RagTool.NAME);
+        when(spawnSubagentTool.getName()).thenReturn(SpawnSubagentTool.NAME);
+        when(requestDecisionTool.getName()).thenReturn(RequestDecisionTool.NAME);
+        when(awaitToolRunTool.getName()).thenReturn(AwaitToolRunTool.NAME);
+        when(asyncStatusTool.getName()).thenReturn(AsyncStatusTool.NAME);
+        SkillSearchTool skillSearchTool = Mockito.mock(SkillSearchTool.class);
+        when(skillSearchTool.getName()).thenReturn(SkillSearchTool.NAME);
+        SessionSearchTool sessionSearchTool = Mockito.mock(SessionSearchTool.class);
         when(remoteToolFactory.create("sdk__sunshine-finance__list_my_expenses", null, "default"))
                 .thenReturn(Optional.of(new CatalogRemoteAgentTool(
                         financeEntry, toolManagerClient, toolAuditService, hitlService, null, "default")));
@@ -64,12 +76,20 @@ class AgentInfraTest {
 
         DynamicToolkitFactory factory = new DynamicToolkitFactory(
                 ragTool,
-                Mockito.mock(SpawnSubagentTool.class),
+                spawnSubagentTool,
+                requestDecisionTool,
+                awaitToolRunTool,
+                asyncStatusTool,
+                thinkSummaryTool,
                 remoteToolFactory,
                 toolCatalogService,
                 toolSetResolver,
+                Mockito.mock(com.sunshine.orchestrator.catalog.SkillCatalogService.class),
                 executionProperties,
-                Mockito.mock(com.sunshine.orchestrator.sandbox.SandboxAgentTools.class));
+                Mockito.mock(com.sunshine.orchestrator.sandbox.SandboxAgentTools.class),
+                sessionSearchTool,
+                skillSearchTool,
+                Mockito.mock(ToolRetrievalService.class));
         Toolkit toolkit = factory.build(null);
 
         assertThat(toolkit).isNotNull();
@@ -81,7 +101,8 @@ class AgentInfraTest {
         assertThat(toolkit.getToolNames()).contains(
                 RagTool.NAME,
                 "sdk__sunshine-finance__list_my_expenses",
-                "sdk__sunshine-oa__list_oa_tasks");
+                "sdk__sunshine-oa__list_oa_tasks",
+                ThinkSummaryTool.NAME);
     }
 
     @Test

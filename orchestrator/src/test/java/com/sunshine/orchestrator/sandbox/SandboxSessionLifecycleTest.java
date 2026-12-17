@@ -6,6 +6,7 @@ import com.sunshine.orchestrator.client.SkillCatalogClient;
 import com.sunshine.common.sandbox.CreateSessionRequest;
 import com.sunshine.orchestrator.config.AgentSandboxProperties;
 import com.sunshine.orchestrator.context.AssembledContext;
+import com.sunshine.orchestrator.conversation.entity.ChatConversationEntity;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,6 +36,10 @@ class SandboxSessionLifecycleTest {
     private SandboxClient sandboxClient;
     @Mock
     private ConversationSandboxStore conversationSandboxStore;
+    @Mock
+    private WorkspaceSandboxLifecycle workspaceSandboxLifecycle;
+    @Mock
+    private com.sunshine.orchestrator.conversation.repo.ChatConversationRepository chatConversationRepository;
 
     private AgentSandboxProperties sandboxProperties;
     private SandboxSessionLifecycle lifecycle;
@@ -43,7 +48,7 @@ class SandboxSessionLifecycleTest {
     void setUp() {
         sandboxProperties = new AgentSandboxProperties();
         lifecycle = new SandboxSessionLifecycle(
-                skillCatalogClient, sandboxClient, conversationSandboxStore, sandboxProperties);
+                skillCatalogClient, sandboxClient, conversationSandboxStore, sandboxProperties, workspaceSandboxLifecycle, chatConversationRepository);
         SandboxSessionHolder.clearAll();
     }
 
@@ -73,6 +78,24 @@ class SandboxSessionLifecycleTest {
         verify(sandboxClient, never()).createSession(any());
 
         assertThat(lifecycle.ensureBound(req.resolveBridgeId())).isEqualTo("sess-sub");
+        verify(conversationSandboxStore).save(any());
+        lifecycle.closeQuietly(req);
+        verify(sandboxClient, never()).closeSession(anyString());
+    }
+
+    @Test
+    void prepareRun_worker_registersContext_andEnsureBoundUsesConversation() {
+        when(sandboxClient.createSession(any())).thenReturn("sess-worker");
+        when(conversationSandboxStore.find(anyString(), anyString())).thenReturn(Optional.empty());
+
+        AgentRunRequest req = AgentRunRequest.worker(
+                AssembledContext.forWorker("STABLE", ""),
+                "do task", List.of("sandbox__exec"), "u1", "default",
+                "msg-1", "conv-w", 100, "parent");
+        lifecycle.prepareRun(req);
+        verify(sandboxClient, never()).createSession(any());
+        assertThat(req.resolveBridgeId()).startsWith("worker-");
+        assertThat(lifecycle.ensureBound(req.resolveBridgeId())).isEqualTo("sess-worker");
         verify(conversationSandboxStore).save(any());
         lifecycle.closeQuietly(req);
         verify(sandboxClient, never()).closeSession(anyString());
@@ -163,5 +186,28 @@ class SandboxSessionLifecycleTest {
         assertThat(lifecycle.ensureConversationSession("u1", "default", "conv-w", null))
                 .isEqualTo("sess-w");
         verify(sandboxClient, never()).mountSkill(anyString(), anyString(), any());
+    }
+
+    @Test
+    void ensureBound_workspaceTaskWithSkill_mountsMaterialOntoWorkspaceSession() {
+        ChatConversationEntity conv = new ChatConversationEntity();
+        conv.setId("conv-ws");
+        conv.setKind("task");
+        conv.setWorkspaceId("ws-1");
+        when(chatConversationRepository.findById("conv-ws")).thenReturn(Optional.of(conv));
+        when(workspaceSandboxLifecycle.ensureWorkspaceSession("ws-1", "u1", "default"))
+                .thenReturn("sess-ws");
+        when(skillCatalogClient.fetchMaterial("brainstorming"))
+                .thenReturn(Map.of("SKILL.md", "# brainstorm"));
+
+        AgentRunRequest req = AgentRunRequest.main(
+                AssembledContext.empty(), "q", "u1", "default", "msg-1", List.of(),
+                "brainstorming", false, "conv-ws");
+        lifecycle.prepareRun(req);
+
+        assertThat(lifecycle.ensureBound(req.resolveBridgeId())).isEqualTo("sess-ws");
+        verify(sandboxClient).mountSkill(eq("sess-ws"), eq("brainstorming"), any());
+        verify(sandboxClient, never()).createSession(any());
+        lifecycle.closeQuietly(req);
     }
 }

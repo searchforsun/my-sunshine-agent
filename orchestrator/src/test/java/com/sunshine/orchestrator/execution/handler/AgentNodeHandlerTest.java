@@ -51,6 +51,9 @@ class AgentNodeHandlerTest {
     private SkillCatalogService skillCatalogService;
 
     @Mock
+    private com.sunshine.orchestrator.catalog.SkillBodyRenderer skillBodyRenderer;
+
+    @Mock
     private com.sunshine.orchestrator.audit.SubAgentAuditService subAgentAuditService;
 
     @Mock
@@ -88,8 +91,8 @@ class AgentNodeHandlerTest {
         var result = handler.run(spec, ctx, streamCtx).block();
         assertThat(result).isNotNull();
         assertThat(result.success()).isTrue();
-        assertThat(result.safeOutputs().get("answer")).contains("合规风险");
-        assertThat(result.safeOutputs().get("detail")).contains("合规风险");
+        assertThat(result.safeOutputs().get("answer").render()).contains("合规风险");
+        assertThat(result.safeOutputs().get("detail").render()).contains("合规风险");
 
         ArgumentCaptor<AgentRunRequest> captor = ArgumentCaptor.forClass(AgentRunRequest.class);
         verify(agentRuntime).run(captor.capture());
@@ -163,7 +166,7 @@ class AgentNodeHandlerTest {
     @Test
     void run_expandDetailPrefixesLoadedSkill() {
         when(skillCatalogService.find("finance-analysis")).thenReturn(Optional.of(
-                new SkillCatalogEntry("finance-analysis", "财务合规分析", "d", "overlay", 2, true, "none", null)));
+                new SkillCatalogEntry("finance-analysis", "财务合规分析", "d", "overlay", "[]", 2, true, "none", null, "all", null, "default")));
         when(agentRuntime.run(any(AgentRunRequest.class)))
                 .thenReturn(Flux.just(StreamToken.content("无法判断的合规要素")));
 
@@ -179,8 +182,8 @@ class AgentNodeHandlerTest {
         var result = handler.run(spec, ctx, streamCtx).block();
 
         assertThat(result).isNotNull();
-        assertThat(result.safeOutputs().get("answer")).isEqualTo("无法判断的合规要素");
-        assertThat(result.safeOutputs().get("expandDetail"))
+        assertThat(result.safeOutputs().get("answer").render()).isEqualTo("无法判断的合规要素");
+        assertThat(result.safeOutputs().get("expandDetail").render())
                 .startsWith("已加载技能：财务合规分析\n\n无法判断的合规要素");
     }
 
@@ -224,7 +227,7 @@ class AgentNodeHandlerTest {
         var result = handler.run(spec, ctx, streamCtx).block();
         assertThat(result).isNotNull();
         assertThat(result.success()).isFalse();
-        assertThat(result.safeOutputs().get("error")).contains("未经验证");
+        assertThat(result.safeOutputs().get("error").render()).contains("未经验证");
     }
 
     @Test

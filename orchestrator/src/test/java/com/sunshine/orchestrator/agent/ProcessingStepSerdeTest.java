@@ -31,6 +31,7 @@ class ProcessingStepSerdeTest {
                 "执行命令",
                 null,
                 null,
+                null,
                 null);
         StepSummary phase = ProcessingStepSerde.currentPhaseSummary(step);
         assertThat(phase).isNotNull();
@@ -44,6 +45,16 @@ class ProcessingStepSerdeTest {
         StepMetadata metadata = StepMetadata.withSpawnPrompt(null, "检索差旅制度并摘要");
         Map<String, Object> map = ProcessingStepSerde.metadataToMap(metadata);
         assertThat(map.get("spawnPrompt")).isEqualTo("检索差旅制度并摘要");
+    }
+
+    @Test
+    void metadataToMap_includesWorkerRunId() {
+        StepMetadata metadata = StepMetadata.withWorkerRunId(
+                StepMetadata.withSpawnPrompt(null, "检索制度"), "run-abc");
+        Map<String, Object> map = ProcessingStepSerde.metadataToMap(metadata);
+
+        assertThat(map.get("workerRunId")).isEqualTo("run-abc");
+        assertThat(map.get("spawnPrompt")).isEqualTo("检索制度");
     }
 
     @Test
@@ -85,6 +96,7 @@ class ProcessingStepSerdeTest {
                         1,
                         "1/1 已完成"),
                 null,
+                null,
                 null);
         String json = new com.sunshine.orchestrator.conversation.GenerationFlushScheduler(mock(), mock())
                 .metaStep(step);
@@ -92,5 +104,21 @@ class ProcessingStepSerdeTest {
         assertThat(json).contains("\"phase\":\"tasks\"");
         assertThat(json).contains("\"tasks\"");
         assertThat(json).contains("检索制度");
+    }
+
+    @Test
+    void metadataToMap_includesHarnessTaskQueueWithProgress() {
+        StepMetadata metadata = StepMetadata.withTaskQueue(
+                List.of(new TaskBoardItemView("t1-1", "调研收件箱待办", "pending")),
+                1,
+                "0/1");
+        Map<String, Object> map = ProcessingStepSerde.metadataToMap(metadata);
+
+        assertThat(map.get("taskRevision")).isEqualTo(1);
+        assertThat(map.get("taskProgress")).isEqualTo("0/1");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> queue = (List<Map<String, Object>>) map.get("taskQueue");
+        assertThat(queue).hasSize(1);
+        assertThat(queue.get(0).get("id")).isEqualTo("t1-1");
     }
 }

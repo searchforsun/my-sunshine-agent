@@ -28,7 +28,7 @@ const page = inject(PROMPTS_PAGE_KEY) as PromptsPageApi
         <div class="detail-meta-inline">
           <span class="detail-id">{{ shortPromptId(page.detail.id) }}</span>
           <NTag
-            v-if="page.detail.kind !== 'react-prompt' && page.detail.kind !== 'routing-rule'"
+            v-if="page.detail.kind !== 'routing-rule'"
             size="tiny"
             :bordered="false"
             class="meta-chip"
@@ -117,18 +117,12 @@ const page = inject(PROMPTS_PAGE_KEY) as PromptsPageApi
                 :disabled="!page.isContentEditable || page.isActionBusy"
               />
             </NFormItem>
-            <NFormItem
-              :label="page.detail.kind === 'react-prompt' ? '描述（适用问法，必填）' : '描述'"
-              :required="page.detail.kind === 'react-prompt'"
-            >
+            <NFormItem label="描述">
               <NInput
                 v-model:value="page.editDescription"
                 class="sun-field sun-field-grow"
                 type="textarea"
                 :autosize="{ minRows: 2, maxRows: 5 }"
-                :placeholder="page.detail.kind === 'react-prompt'
-                  ? '写清何时应绑定本场景，便于路由规则选择命中'
-                  : ''"
                 :disabled="!page.isContentEditable || page.isActionBusy"
               />
             </NFormItem>
@@ -218,10 +212,10 @@ const page = inject(PROMPTS_PAGE_KEY) as PromptsPageApi
 }
 
 .meta-chip {
-  --n-color: color-mix(in srgb, var(--sun-text) 8%, transparent) !important;
+  --n-color: color-mix(in srgb, var(--sun-text) 8%, var(--sun-black)) !important;
   --n-text-color: var(--sun-text-secondary) !important;
   --n-border: none !important;
-  background: color-mix(in srgb, var(--sun-text) 8%, transparent) !important;
+  background: color-mix(in srgb, var(--sun-text) 8%, var(--sun-black)) !important;
   border: none !important;
   color: var(--sun-text-secondary) !important;
   font-size: 11px !important;
@@ -265,6 +259,7 @@ const page = inject(PROMPTS_PAGE_KEY) as PromptsPageApi
   --n-border-hover: 1px solid var(--sun-border-light) !important;
   --n-border-active: 1px solid var(--sun-border-light) !important;
   --n-border-focus: 1px solid var(--sun-border-light) !important;
+  --n-border-disabled: 1px solid var(--sun-border) !important;
   --n-box-shadow-focus: none !important;
   --n-box-shadow-hover: none !important;
   --n-box-shadow-active: none !important;

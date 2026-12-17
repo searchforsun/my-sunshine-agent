@@ -53,10 +53,16 @@ const router = createRouter({
           meta: { title: '工具' },
         },
         {
-          path: 'experts',
-          name: 'experts',
-          component: () => import('../views/ExpertsView.vue'),
-          meta: { title: '专家' },
+          path: 'agents',
+          name: 'agents',
+          component: () => import('../views/AgentsView.vue'),
+          meta: { title: '智能体' },
+        },
+        {
+          path: 'models',
+          name: 'models',
+          component: () => import('../views/ModelsView.vue'),
+          meta: { title: '模型' },
         },
         {
           path: 'context',
@@ -71,6 +77,12 @@ const router = createRouter({
           meta: { title: '提示词' },
         },
         {
+          path: 'biz-scenes',
+          name: 'biz-scenes',
+          component: () => import('../views/BizScenesView.vue'),
+          meta: { title: '业务场景' },
+        },
+        {
           path: 'workflows/:workflowId/diff',
           name: 'workflow-diff',
           component: () => import('../views/WorkflowVersionDiffView.vue'),
@@ -83,16 +95,22 @@ const router = createRouter({
           meta: { title: '工作流' },
         },
         {
-          path: 'plans/:planId',
-          name: 'plan-detail',
-          component: () => import('../views/PlanDetailView.vue'),
-          meta: { title: '执行计划' },
+          path: 'workspaces',
+          name: 'workspaces',
+          component: () => import('../views/WorkspaceView.vue'),
+          meta: { title: '工作区' },
         },
         {
           path: 'status',
           name: 'status',
           component: () => import('../views/StatusView.vue'),
           meta: { title: '系统状态' },
+        },
+        {
+          path: 'ops',
+          name: 'ops',
+          component: () => import('../views/OpsView.vue'),
+          meta: { title: '运营用量' },
         },
         {
           path: 'biz-data',

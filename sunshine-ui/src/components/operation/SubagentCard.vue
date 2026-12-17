@@ -4,8 +4,8 @@ import type { ProcessingStep } from '../../api/processingSteps'
 import {
   formatDuration,
   formatStepLabel,
+  resolveRunningChildStepBody,
   resolveStepDurationMs,
-  resolveStepHeaderText,
   stepLifecycle,
 } from '../../api/processingSteps'
 import { stepHasHitlAwaiting } from '../../api/recoverySteps'
@@ -21,6 +21,8 @@ const props = withDefaults(defineProps<{
 })
 
 const { open, isActivePlan, state: drawerState } = usePlanNodeDrawer()
+/** 渲染在 PlanNodeDrawer 内的嵌套卡（worker 抽屉 → 子 agent 卡）：点击入栈，右上角逐层返回 */
+const nestedInDrawer = inject<boolean>('planNodeDrawerNested', false)
 const cancelSpawnSubagent = inject<(runId: string) => void | Promise<void>>(
   'cancelSpawnSubagent',
   async () => {},
@@ -44,12 +46,12 @@ const isError = computed(() => lifecycle.value === 'error')
 const isPaused = computed(() => lifecycle.value === 'paused' || lifecycle.value === 'terminated')
 const awaitingConfirm = computed(() => stepHasHitlAwaiting(props.step))
 const label = computed(() => formatStepLabel(props.step) || '子任务')
-const headerText = computed(() => {
-  // paused：after 已在 status 黄标展示，主行不再重复
-  if (isPaused.value) return ''
-  return resolveStepHeaderText(props.step)
-})
 const showShimmer = computed(() => isRunning.value && props.live && !awaitingConfirm.value)
+/** 运行中当前子步正文（思考文本/工具输出等；generate 阶段显示「正在收尾回复」），任务名后跟随展示 */
+const childStepBody = computed(() => {
+  if (!showShimmer.value) return ''
+  return resolveRunningChildStepBody(props.step)
+})
 const canStop = computed(() => props.live && (isRunning.value || awaitingConfirm.value))
 
 const statusKey = computed(() => {
@@ -99,11 +101,14 @@ function toAgentNode(step: ProcessingStep): DagNodeView {
 }
 
 function onOpen(): void {
-  open({
-    planId: props.step.id,
-    node: toAgentNode(props.step),
-    step: props.step,
-  })
+  open(
+    {
+      planId: props.step.id,
+      node: toAgentNode(props.step),
+      step: props.step,
+    },
+    { push: nestedInDrawer },
+  )
 }
 
 function parseSubagentRunId(stepId: string): string | null {
@@ -149,11 +154,11 @@ async function onStop(e: Event): Promise<void> {
       <span class="subagent-main">
         <span class="subagent-label" :class="{ 'op-shimmer': showShimmer }">{{ label }}</span>
         <span
-          v-if="headerText"
-          class="subagent-summary"
+          v-if="childStepBody"
+          class="subagent-child-label"
           :class="{ 'op-shimmer': showShimmer }"
         >
-          {{ headerText }}<span v-if="isRunning && live && !awaitingConfirm" class="op-pulse">…</span>
+          {{ childStepBody }}
         </span>
       </span>
       <span class="subagent-trailing">
@@ -177,10 +182,8 @@ async function onStop(e: Event): Promise<void> {
 
 <style scoped>
 .subagent-card-wrap {
-  --op-gutter: 12px;
   --panel-radius: var(--radius-sm, 6px);
   margin: 6px 0;
-  padding-left: calc(var(--op-gutter) + 4px);
 }
 
 .subagent-card {
@@ -287,7 +290,8 @@ async function onStop(e: Event): Promise<void> {
   color: var(--sun-text);
 }
 
-.subagent-summary {
+/* 运行中当前子步正文（思考文本/工具输出等）：样式同原 summary 行，无圆点 */
+.subagent-child-label {
   flex: 1 1 0;
   min-width: 0;
   color: var(--sun-text-muted);
@@ -337,16 +341,16 @@ async function onStop(e: Event): Promise<void> {
 }
 
 .op-shimmer {
-  --op-shimmer-base: var(--sun-text-muted);
-  --op-shimmer-peak: color-mix(in srgb, var(--sun-text-muted) 32%, white);
+  --op-shimmer-base: var(--sun-shimmer-base);
+  --op-shimmer-peak: var(--sun-shimmer-peak);
   display: inline-block;
   max-width: 100%;
   background-image: linear-gradient(
     90deg,
     var(--op-shimmer-base) 0%,
-    var(--op-shimmer-base) 36%,
+    var(--op-shimmer-base) 38%,
     var(--op-shimmer-peak) 50%,
-    var(--op-shimmer-base) 64%,
+    var(--op-shimmer-base) 62%,
     var(--op-shimmer-base) 100%
   );
   background-size: 220% 100%;
@@ -355,21 +359,12 @@ async function onStop(e: Event): Promise<void> {
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
-  animation: op-text-shimmer 2.6s linear infinite;
+  animation: op-text-shimmer 1.2s linear infinite;
 }
 
 .subagent-label.op-shimmer {
-  --op-shimmer-base: var(--sun-text);
-  --op-shimmer-peak: color-mix(in srgb, var(--sun-text) 22%, white);
-}
-
-.op-pulse {
-  animation: op-pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes op-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.3; }
+  --op-shimmer-base: var(--sun-shimmer-label-base);
+  --op-shimmer-peak: var(--sun-shimmer-label-peak);
 }
 
 @keyframes op-text-shimmer {

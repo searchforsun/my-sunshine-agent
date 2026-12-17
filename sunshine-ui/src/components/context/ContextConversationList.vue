@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { inject } from 'vue'
-import { NEmpty, NIcon, NInput, NSpin, NTag } from 'naive-ui'
+import { NEmpty, NIcon, NInput, NSpin } from 'naive-ui'
 import { SearchOutline, TimeOutline } from '@vicons/ionicons5'
 import { CONTEXT_PAGE_KEY, type ContextPageApi } from '../../composables/useContextPage'
 
@@ -10,7 +10,7 @@ const page = inject(CONTEXT_PAGE_KEY) as ContextPageApi
 <template>
   <aside class="list-panel">
     <div class="panel-head">
-      <span class="panel-title">会话</span>
+      <span class="panel-title">{{ page.kindTab === 'task' ? '任务会话' : '对话会话' }}</span>
       <NTag :bordered="false" size="tiny" round>{{ page.filteredConversations.length }}</NTag>
     </div>
     <div class="list-search">
@@ -39,7 +39,9 @@ const page = inject(CONTEXT_PAGE_KEY) as ContextPageApi
           :title="item.id"
           @click="page.selectConversation(item.id)"
         >
-          <span class="conv-title">{{ item.title || '新对话' }}</span>
+          <span class="conv-title">
+            {{ item.title || '新对话' }}
+          </span>
           <span class="conv-time">
             <NIcon :component="TimeOutline" :size="12" />
             {{ page.formatTime(item.updatedAt) }}
@@ -139,6 +141,8 @@ const page = inject(CONTEXT_PAGE_KEY) as ContextPageApi
 }
 
 .conv-title {
+  display: inline-flex;
+  align-items: center;
   font-size: 13px;
   font-weight: 600;
   overflow: hidden;

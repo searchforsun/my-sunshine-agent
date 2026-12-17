@@ -1,5 +1,7 @@
 package com.sunshine.autoconfigure.orchestrator;
 
+import com.sunshine.orchestrator.agent.AsyncToolRunRegistry;
+import com.sunshine.orchestrator.agent.DecisionRegistry;
 import com.sunshine.orchestrator.agent.SpawnRunRegistry;
 import com.sunshine.orchestrator.config.AgentSandboxProperties;
 import com.sunshine.orchestrator.sandbox.CancellableToolRunRegistry;
@@ -62,9 +64,12 @@ public class GenerationAutoConfiguration {
             ConversationService conversationService,
             SpawnRunRegistry spawnRunRegistry,
             CancellableToolRunRegistry cancellableToolRunRegistry,
-            AgentSandboxProperties sandboxProperties) {
+            AgentSandboxProperties sandboxProperties,
+            DecisionRegistry decisionRegistry,
+            AsyncToolRunRegistry asyncToolRunRegistry) {
         return new GenerationController(
                 streamService, registry, flushScheduler, generationProperties,
-                conversationService, spawnRunRegistry, cancellableToolRunRegistry, sandboxProperties);
+                conversationService, spawnRunRegistry, cancellableToolRunRegistry, sandboxProperties,
+                decisionRegistry, asyncToolRunRegistry);
     }
 }

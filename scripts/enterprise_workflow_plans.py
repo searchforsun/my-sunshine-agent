@@ -6,16 +6,16 @@ from typing import Any
 
 TENANT = "default"
 
-# Catalog IDs
-T_LIST_EXP = "sdk__sunshine-finance__list_my_expenses"
-T_GET_EXP = "sdk__sunshine-finance__get_expense_detail"
-T_SUBMIT_EXP = "sdk__sunshine-finance__submit_expense"
-T_SUM_EXP = "sdk__sunshine-finance__summarize_my_expenses"
-T_LEAVE_BAL = "sdk__sunshine-hr__get_leave_balance"
-T_LEAVE_LIST = "sdk__sunshine-hr__list_leave_requests"
-T_LEAVE_SUB = "sdk__sunshine-hr__submit_leave_request"
-T_OA_LIST = "sdk__sunshine-oa__list_oa_tasks"
-T_OA_APPROVE = "sdk__sunshine-oa__approve_oa_task"
+# Catalog IDs（服务合并后统一为 sdk__sunshine-biz__*）
+T_LIST_EXP = "sdk__sunshine-biz__list_my_expenses"
+T_GET_EXP = "sdk__sunshine-biz__get_expense_detail"
+T_SUBMIT_EXP = "sdk__sunshine-biz__submit_expense"
+T_SUM_EXP = "sdk__sunshine-biz__summarize_my_expenses"
+T_LEAVE_BAL = "sdk__sunshine-biz__get_leave_balance"
+T_LEAVE_LIST = "sdk__sunshine-biz__list_leave_requests"
+T_LEAVE_SUB = "sdk__sunshine-biz__submit_leave_request"
+T_OA_LIST = "sdk__sunshine-biz__list_oa_tasks"
+T_OA_APPROVE = "sdk__sunshine-biz__approve_oa_task"
 
 RETRY = {
     "retry.maxAttempts": "2",
@@ -59,11 +59,18 @@ WORKFLOWS: list[dict[str, Any]] = [
                     "displayName": "查询我的报销单",
                     "params": {
                         "tool": T_LIST_EXP,
-                        "status": "{{plan.params.status}}",
                         "retry.maxAttempts": "2",
                         "retry.backoffMs": "500",
                         "retry.onFailure": "continue",
                     },
+                    "inputs": [
+                        {
+                            "name": "status",
+                            "source": "{{plan.params.status}}",
+                            "type": "string",
+                            "required": False,
+                        },
+                    ],
                 },
                 {
                     "id": "answer",
@@ -147,11 +154,18 @@ WORKFLOWS: list[dict[str, Any]] = [
                     "displayName": "查询我的报销单",
                     "params": {
                         "tool": T_LIST_EXP,
-                        "status": "{{plan.params.status}}",
                         "retry.maxAttempts": "2",
                         "retry.backoffMs": "500",
                         "retry.onFailure": "continue",
                     },
+                    "inputs": [
+                        {
+                            "name": "status",
+                            "source": "{{plan.params.status}}",
+                            "type": "string",
+                            "required": False,
+                        },
+                    ],
                 },
                 {
                     "id": "agent-b2c6d803",
@@ -257,11 +271,18 @@ WORKFLOWS: list[dict[str, Any]] = [
                     "displayName": "汇总我的报销",
                     "params": {
                         "tool": T_SUM_EXP,
-                        "status": "{{plan.params.status}}",
                         "retry.maxAttempts": "2",
                         "retry.backoffMs": "500",
                         "retry.onFailure": "continue",
                     },
+                    "inputs": [
+                        {
+                            "name": "status",
+                            "source": "{{plan.params.status}}",
+                            "type": "string",
+                            "required": False,
+                        },
+                    ],
                 },
                 {
                     "id": "answer",
@@ -530,11 +551,11 @@ WORKFLOWS: list[dict[str, Any]] = [
     {
         "id": "knowledge-branch",
         "displayName": "条件分支知识检索",
-        "description": "含「报销」走财务 RAG，否则走人事 RAG（4.13.7 exclusive-gateway 边条件标杆）",
+        "description": "含「报销」或「发票」走财务 RAG，否则走人事 RAG（4.13.7 exclusive-gateway OR 多条件标杆）",
         "mode": "workflow",
         "plan": {
             "planId": None,
-            "reason": "4.13.7 exclusive-gateway 边条件标杆",
+            "reason": "4.13.7 exclusive-gateway OR 多条件边条件标杆（报销 OR 发票）",
             "nodes": [
                 {
                     "id": "start",
@@ -597,9 +618,19 @@ WORKFLOWS: list[dict[str, Any]] = [
                     "from": "xg-b1c2d3e4",
                     "to": "rag-f1a2b3c4",
                     "condition": {
-                        "left": "{{start.userQuery}}",
-                        "op": "contains",
-                        "right": "报销",
+                        "logic": "or",
+                        "items": [
+                            {
+                                "left": "{{start.userQuery}}",
+                                "op": "contains",
+                                "right": "报销",
+                            },
+                            {
+                                "left": "{{start.userQuery}}",
+                                "op": "contains",
+                                "right": "发票",
+                            },
+                        ],
                     },
                 },
                 {
@@ -656,11 +687,11 @@ WORKFLOWS: list[dict[str, Any]] = [
     {
         "id": "knowledge-loop",
         "displayName": "条件循环知识检索",
-        "description": "do-while：首轮必进框内 rag→报销列表→假期余额→agent；含「继续」则再轮（最多 2，超限 exit）（4.13.7）",
+        "description": "do-while：首轮必进框内 rag→报销列表→假期余额→agent；检索含「继续」且待报销未「已完成」则再轮（AND 多条件，最多 2，超限 exit）（4.13.7）",
         "mode": "workflow",
         "plan": {
             "planId": None,
-            "reason": "4.13.7 loop 容器标杆（do-while 继续条件 contains「继续」；框内 rag→list→leave→agent）",
+            "reason": "4.13.7 loop 容器标杆（do-while 多条件 AND：检索含「继续」且待报销未「已完成」则再轮；框内 rag→list→leave→agent）",
             "nodes": [
                 {
                     "id": "start",
@@ -673,9 +704,19 @@ WORKFLOWS: list[dict[str, Any]] = [
                     "type": "loop",
                     "displayName": "条件循环",
                     "params": {
-                        "condition.left": "{{start.userQuery}}",
-                        "condition.op": "contains",
-                        "condition.right": "继续",
+                        "conditions": [
+                            {
+                                "left": "{{rag-l1o2o3p4.output}}",
+                                "op": "contains",
+                                "right": "继续",
+                            },
+                            {
+                                "left": "{{tool-t1o2o3p4.output}}",
+                                "op": "not_contains",
+                                "right": "已完成",
+                            },
+                        ],
+                        "conditionLogic": "and",
                         "maxIterations": "2",
                         "onMaxIterations": "exit",
                         "retry.maxAttempts": "1",
@@ -703,11 +744,18 @@ WORKFLOWS: list[dict[str, Any]] = [
                     "displayName": "查询我的待报销",
                     "params": {
                         "tool": T_LIST_EXP,
-                        "status": "{{plan.params.status}}",
                         "retry.maxAttempts": "2",
                         "retry.backoffMs": "500",
                         "retry.onFailure": "continue",
                     },
+                    "inputs": [
+                        {
+                            "name": "status",
+                            "source": "{{plan.params.status}}",
+                            "type": "string",
+                            "required": False,
+                        },
+                    ],
                 },
                 {
                     "id": "tool-leave01",
@@ -1074,11 +1122,18 @@ WORKFLOWS: list[dict[str, Any]] = [
                     "displayName": "查询我的报销单",
                     "params": {
                         "tool": T_LIST_EXP,
-                        "status": "{{plan.params.status}}",
                         "retry.maxAttempts": "2",
                         "retry.backoffMs": "500",
                         "retry.onFailure": "continue",
                     },
+                    "inputs": [
+                        {
+                            "name": "status",
+                            "source": "{{plan.params.status}}",
+                            "type": "string",
+                            "required": False,
+                        },
+                    ],
                 },
                 {
                     "id": "agent-expcomp1",
@@ -1262,6 +1317,327 @@ WORKFLOWS: list[dict[str, Any]] = [
                 "answer",
             ],
             "intentAfter": "将按 OA 待办助手流程处理",
+        },
+    },
+    # ── 新标杆：parameter-extractor + 字面量 inputs + 嵌套路径 ──
+    {
+        "id": "expense-detail-query",
+        "displayName": "报销单详情查询",
+        "description": "parameter-extractor 提取报销单 ID → 查询详情 → 展示（结构化 IO 标杆）",
+        "mode": "workflow",
+        "plan": {
+            "planId": None,
+            "reason": "结构化 IO 标杆：parameter-extractor 提取 expenseId → get_expense_detail 详情",
+            "nodes": [
+                {
+                    "id": "start",
+                    "type": "start",
+                    "displayName": "开始",
+                    "params": {},
+                },
+                {
+                    "id": "pe-extract01",
+                    "type": "parameter-extractor",
+                    "displayName": "参数提取",
+                    "params": {
+                        "input": "{{start.userQuery}}",
+                        "instruction": "从用户问题中提取报销单 ID（expenseId）。如果用户提到多个，取第一个。",
+                        "schema": '{"expenseId": {"type": "string", "description": "报销单 ID，如 EXP-2024-001"}}',
+                        "retry.maxAttempts": "1",
+                        "retry.backoffMs": "500",
+                        "retry.onFailure": "fail_fast",
+                    },
+                },
+                {
+                    "id": "tool-detail01",
+                    "type": "tool",
+                    "displayName": "查询报销详情",
+                    "params": {
+                        "tool": T_GET_EXP,
+                        "retry.maxAttempts": "2",
+                        "retry.backoffMs": "500",
+                        "retry.onFailure": "continue",
+                    },
+                    "inputs": [
+                        {
+                            "name": "expenseId",
+                            "source": "{{pe-extract01.expenseId}}",
+                            "type": "string",
+                            "required": True,
+                        },
+                    ],
+                },
+                {
+                    "id": "answer",
+                    "type": "answer",
+                    "displayName": "回答",
+                    "params": {
+                        "prompt": "根据报销单详情回答用户。\n\n约束：禁止暴露英文流程/工具内部名；仅依据下方数据作答。\n\n报销单详情：\n{{tool-detail01.output}}",
+                        "retry.maxAttempts": "2",
+                        "retry.backoffMs": "500",
+                        "retry.onFailure": "fail_fast",
+                    },
+                },
+            ],
+            "edges": [
+                {
+                    "from": "start",
+                    "to": "pe-extract01",
+                },
+                {
+                    "from": "pe-extract01",
+                    "to": "tool-detail01",
+                },
+                {
+                    "from": "tool-detail01",
+                    "to": "answer",
+                },
+            ],
+            "layout": {
+                "start": {
+                    "x": 48,
+                    "y": 72,
+                },
+                "pe-extract01": {
+                    "x": 248,
+                    "y": 72,
+                },
+                "tool-detail01": {
+                    "x": 468,
+                    "y": 72,
+                },
+                "answer": {
+                    "x": 688,
+                    "y": 72,
+                },
+            },
+        },
+        "catalogMeta": {
+            "examples": [
+                "查询 EXP-2024-001 的报销详情",
+                "帮我看看报销单 EXP-2024-001 的明细",
+            ],
+            "nodeSummary": [
+                "start",
+                "parameter-extractor",
+                "tool",
+                "answer",
+            ],
+            "intentAfter": "将按报销单详情查询流程处理",
+        },
+    },
+    # ── 新标杆：variable-assignment + 字面量 inputs ──
+    {
+        "id": "expense-status-filter",
+        "displayName": "报销状态筛选查询",
+        "description": "variable-assignment 定义查询条件 → 按状态筛选报销单（字面量 inputs 标杆）",
+        "mode": "workflow",
+        "plan": {
+            "planId": None,
+            "reason": "结构化 IO 标杆：variable-assignment 定义 status 变量 → tool 字面量绑定",
+            "nodes": [
+                {
+                    "id": "start",
+                    "type": "start",
+                    "displayName": "开始",
+                    "params": {},
+                },
+                {
+                    "id": "va-setstatus",
+                    "type": "variable-assignment",
+                    "displayName": "设置查询条件",
+                    "params": {
+                        "assignments": '[{"name": "targetStatus", "source": "pending", "type": "string"}, {"name": "queryDesc", "source": "{{start.userQuery}}", "type": "string"}]',
+                        "retry.maxAttempts": "1",
+                        "retry.backoffMs": "500",
+                        "retry.onFailure": "fail_fast",
+                    },
+                },
+                {
+                    "id": "tool-filter01",
+                    "type": "tool",
+                    "displayName": "按状态查询报销",
+                    "params": {
+                        "tool": T_LIST_EXP,
+                        "retry.maxAttempts": "2",
+                        "retry.backoffMs": "500",
+                        "retry.onFailure": "continue",
+                    },
+                    "inputs": [
+                        {
+                            "name": "status",
+                            "source": "{{va-setstatus.targetStatus}}",
+                            "type": "string",
+                            "required": False,
+                        },
+                    ],
+                },
+                {
+                    "id": "answer",
+                    "type": "answer",
+                    "displayName": "回答",
+                    "params": {
+                        "prompt": "根据筛选结果回答用户。\n\n约束：禁止暴露英文流程/工具内部名；仅依据下方数据作答。\n\n查询条件：{{va-setstatus.targetStatus}}\n筛选结果：\n{{tool-filter01.output}}",
+                        "retry.maxAttempts": "2",
+                        "retry.backoffMs": "500",
+                        "retry.onFailure": "fail_fast",
+                    },
+                },
+            ],
+            "edges": [
+                {
+                    "from": "start",
+                    "to": "va-setstatus",
+                },
+                {
+                    "from": "va-setstatus",
+                    "to": "tool-filter01",
+                },
+                {
+                    "from": "tool-filter01",
+                    "to": "answer",
+                },
+            ],
+            "layout": {
+                "start": {
+                    "x": 48,
+                    "y": 72,
+                },
+                "va-setstatus": {
+                    "x": 248,
+                    "y": 72,
+                },
+                "tool-filter01": {
+                    "x": 468,
+                    "y": 72,
+                },
+                "answer": {
+                    "x": 688,
+                    "y": 72,
+                },
+            },
+        },
+        "catalogMeta": {
+            "examples": [
+                "查询我所有待审批的报销单",
+                "列出 pending 状态的报销",
+            ],
+            "nodeSummary": [
+                "start",
+                "variable-assignment",
+                "tool",
+                "answer",
+            ],
+            "intentAfter": "将按报销状态筛选查询流程处理",
+        },
+    },
+    # ── 新标杆：嵌套路径引用（tool output 子字段 → agent context） ──
+    {
+        "id": "expense-amount-check",
+        "displayName": "报销金额合规检查",
+        "description": "查询报销汇总 → 提取总金额 → 合规判断（嵌套路径引用标杆）",
+        "mode": "workflow",
+        "plan": {
+            "planId": None,
+            "reason": "结构化 IO 标杆：tool output 嵌套字段（totalAmount）→ agent 合规分析",
+            "nodes": [
+                {
+                    "id": "start",
+                    "type": "start",
+                    "displayName": "开始",
+                    "params": {},
+                },
+                {
+                    "id": "tool-sumcheck",
+                    "type": "tool",
+                    "displayName": "汇总报销金额",
+                    "params": {
+                        "tool": T_SUM_EXP,
+                        "retry.maxAttempts": "2",
+                        "retry.backoffMs": "500",
+                        "retry.onFailure": "continue",
+                    },
+                    "inputs": [
+                        {
+                            "name": "status",
+                            "source": "approved",
+                            "type": "string",
+                            "required": False,
+                        },
+                    ],
+                },
+                {
+                    "id": "agent-amount01",
+                    "type": "agent",
+                    "displayName": "金额合规分析",
+                    "params": {
+                        "query": "{{start.userQuery}}",
+                        "context": "报销汇总数据：{{tool-sumcheck.output}}\n已批准报销总金额：{{tool-sumcheck.output.totalAmount}} 元\n报销单数量：{{tool-sumcheck.output.count}} 笔",
+                        "skill": "compliance-check",
+                        "maxIters": "3",
+                        "systemOverlay": "仅基于上游汇总数据做金额合规分析；禁止编造金额；如总金额超过 10000 元需提示超标风险。",
+                        "retry.maxAttempts": "1",
+                        "retry.backoffMs": "500",
+                        "retry.onFailure": "continue",
+                    },
+                },
+                {
+                    "id": "answer",
+                    "type": "answer",
+                    "displayName": "回答",
+                    "params": {
+                        "prompt": "根据金额合规分析结果回答用户。\n\n约束：禁止暴露英文流程/工具内部名；仅依据下方分析作答。\n\n合规分析：\n{{agent-amount01.answer}}",
+                        "retry.maxAttempts": "2",
+                        "retry.backoffMs": "500",
+                        "retry.onFailure": "fail_fast",
+                    },
+                },
+            ],
+            "edges": [
+                {
+                    "from": "start",
+                    "to": "tool-sumcheck",
+                },
+                {
+                    "from": "tool-sumcheck",
+                    "to": "agent-amount01",
+                },
+                {
+                    "from": "agent-amount01",
+                    "to": "answer",
+                },
+            ],
+            "layout": {
+                "start": {
+                    "x": 48,
+                    "y": 72,
+                },
+                "tool-sumcheck": {
+                    "x": 268,
+                    "y": 72,
+                },
+                "agent-amount01": {
+                    "x": 488,
+                    "y": 72,
+                },
+                "answer": {
+                    "x": 708,
+                    "y": 72,
+                },
+            },
+        },
+        "catalogMeta": {
+            "examples": [
+                "我的已批准报销总金额是否超标",
+                "检查我的报销金额合规性",
+            ],
+            "nodeSummary": [
+                "start",
+                "tool",
+                "agent",
+                "answer",
+            ],
+            "intentAfter": "将按报销金额合规检查流程处理",
         },
     },
 ]

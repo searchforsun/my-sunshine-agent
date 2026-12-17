@@ -119,6 +119,29 @@ class StepEventBridgeConcurrentTest {
     }
 
     @Test
+    void activeBridgeId_prefersToolUseBindingWhenMultipleSessions() {
+        bind("main-a", new ConcurrentLinkedQueue<>());
+        bind("main-b", new ConcurrentLinkedQueue<>());
+        StepEventBridge.bindHitlBridge("main-b", "msg-b", true);
+        StepEventBridge.bindToolUseBridge("tu-1", "main-b");
+
+        assertThat(StepEventBridge.activeBridgeId()).isEqualTo("main-b");
+        assertThat(StepEventBridge.resolveMessageIdForToolUse("tu-1")).isEqualTo("msg-b");
+
+        StepEventBridge.unbindToolUseBridge("tu-1");
+        assertThat(StepEventBridge.activeBridgeId()).isNull();
+    }
+
+    @Test
+    void activeBridgeId_prefersSoleMainWhenSubAlsoPresent() {
+        bind("main-run-1", new ConcurrentLinkedQueue<>());
+        bind("sub-run-1", new ConcurrentLinkedQueue<>());
+        StepEventBridge.registerMainRun("msg-1", "main-run-1");
+
+        assertThat(StepEventBridge.activeBridgeId()).isEqualTo("main-run-1");
+    }
+
+    @Test
     void resolveHitlBridgeId_fallsBackToSingleHitlBridge() {
         bind("msg-a", new ConcurrentLinkedQueue<>());
         bind("msg-b", new ConcurrentLinkedQueue<>());
@@ -136,6 +159,7 @@ class StepEventBridgeConcurrentTest {
         StepEventBridge.bindGenerationFlush("msg-stale", flushed::add);
 
         session.beginReasoningRound();
+        session.ensureThinkOpen();
         StepEventBridge.emitReasoningChunk("msg-stale", "旧推理");
         assertThat(flushed).hasSize(1);
 
@@ -154,11 +178,30 @@ class StepEventBridgeConcurrentTest {
         StepEventBridge.bindGenerationFlush("msg-flush", flushed::add);
 
         session.beginReasoningRound();
+        session.ensureThinkOpen();
         StepEventBridge.emitReasoningChunk("msg-flush", "增量推理");
 
         assertThat(flushed).hasSize(1);
         assertThat(flushed.get(0).isStepDelta()).isTrue();
         assertThat(flushed.get(0).text()).isEqualTo("增量推理");
+    }
+
+    @Test
+    void mainBridge_auxiliaryFlushesImmediatelyWithoutHitl() {
+        String assistantId = "msg-spawn-main";
+        String mainBridge = "main-spawn-run";
+        ConcurrentLinkedQueue<StreamToken> queue = new ConcurrentLinkedQueue<>();
+        bind(mainBridge, queue);
+        StepEventBridge.registerMainRun(assistantId, mainBridge);
+        List<StreamToken> flushed = new ArrayList<>();
+        StepEventBridge.bindGenerationFlush(assistantId, flushed::add);
+
+        // 非 HITL：主 Agent 工具调用阻塞期间，auxiliary（spawn begin 卡）须直刷 Generation 而非入 queue
+        StepEventBridge.emit(mainBridge, session -> session.beginToolStep("tool-spawn", "tool"));
+
+        assertThat(flushed).hasSize(2);
+        assertThat(flushed).allMatch(t -> t.isStep() && t.step().id().startsWith("tool-spawn"));
+        assertThat(queue.poll()).isNull();
     }
 
     @Test
@@ -226,7 +269,7 @@ class StepEventBridgeConcurrentTest {
         ConcurrentLinkedQueue<StreamToken> queue = new ConcurrentLinkedQueue<>();
         ProcessingTimelineSession session = bind("singleton-target", queue);
         session.beginReasoningRound();
-
+        session.ensureThinkOpen();
         StepEventBridge.emitSingleton(ProcessingTimelineSession::beginReasoningRound);
         StepEventBridge.emitSingletonReasoningChunk("不应出现");
 

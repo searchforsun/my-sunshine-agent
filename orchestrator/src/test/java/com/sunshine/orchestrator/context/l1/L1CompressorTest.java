@@ -2,15 +2,24 @@ package com.sunshine.orchestrator.context.l1;
 
 import com.sunshine.orchestrator.client.LlmGatewayClient;
 import com.sunshine.orchestrator.context.ContextProperties;
+import com.sunshine.orchestrator.context.ModelWindowCache;
 import com.sunshine.orchestrator.context.SessionTurn;
+import com.sunshine.orchestrator.context.TokenEstimator;
 import com.sunshine.orchestrator.context.l2.L2StateStore;
+import com.sunshine.orchestrator.conversation.entity.ChatConversationEntity;
+import com.sunshine.orchestrator.conversation.repo.ChatConversationRepository;
 import com.sunshine.orchestrator.prompt.PromptCatalogHolder;
+import com.sunshine.orchestrator.registry.ModelCapabilities;
+import com.sunshine.orchestrator.registry.ModelCatalogDefinition;
+import com.sunshine.orchestrator.registry.ModelCatalogScene;
+import com.sunshine.orchestrator.registry.ModelSceneResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.web.reactive.function.client.WebClient;
 
 import java.util.Collection;
 import java.util.HashMap;
@@ -29,6 +38,7 @@ import java.util.stream.IntStream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -51,6 +61,12 @@ class L1CompressorTest {
     private L2StateStore l2StateStore;
     @Mock
     private PromptCatalogHolder catalogHolder;
+    @Mock
+    private TokenEstimator tokenEstimator;
+    @Mock
+    private ModelWindowCache modelWindowCache;
+    @Mock
+    private ChatConversationRepository conversationRepo;
 
     private ContextProperties properties;
     private L1Compressor compressor;
@@ -60,8 +76,23 @@ class L1CompressorTest {
         properties = new ContextProperties();
         properties.getL1().setNearTurns(2);
         properties.getL1().setMidTurns(2);
-        properties.getL1().setMaxChars(100_000);
-        compressor = new L1Compressor(properties, llm, store, l2StateStore, catalogHolder);
+        // 轮数兜底触发旧压缩测试（测试用 5-6 轮，backstop=4 保证触发）
+        properties.getL1().setTurnBackstop(4);
+        ModelSceneResolver resolver = new ModelSceneResolver(
+                new com.fasterxml.jackson.databind.ObjectMapper(),
+                WebClient.builder(), "http://localhost", "default");
+        resolver.replaceSnapshotForTest(
+                List.of(new ModelCatalogDefinition(
+                        "deepseek-v4-pro", "p", "pro", 256000, 8192, "cl100k_base",
+                        ModelCapabilities.defaults(), null, true, true, 0)),
+                List.of(
+                        new ModelCatalogScene("chat", "deepseek-v4-pro", null, Map.of(), true),
+                        new ModelCatalogScene("default", "deepseek-v4-pro", null, Map.of(), true)));
+        compressor = new L1Compressor(properties, llm, store, l2StateStore, catalogHolder,
+                tokenEstimator, modelWindowCache, resolver, conversationRepo);
+        lenient().when(modelWindowCache.windowFor(any())).thenReturn(256000);
+        // 默认低 token（远低于阈值），靠轮数兜底触发
+        lenient().when(tokenEstimator.effectiveCount(any(), anyDouble())).thenReturn(10);
         lenient().when(catalogHolder.requireText("context.l1.mid-compress"))
                 .thenReturn("mid-system");
         lenient().when(catalogHolder.requireText("context.l1.far-fold"))
@@ -70,35 +101,11 @@ class L1CompressorTest {
         lenient().when(store.parseMidAnswers(any())).thenReturn(Map.of());
         lenient().when(store.farSummaryOf(any())).thenReturn("");
         lenient().when(store.parseFarFoldedMsgIds(any())).thenReturn(Set.of());
+        // 存量行兼容：summarized 回退为折叠边界（测试无间隙轮）
+        lenient().when(store.parseFarSummarizedMsgIds(any(), any()))
+                .thenAnswer(inv -> inv.getArgument(1));
         lenient().when(l2StateStore.assembleSystemBlock(anyString(), anyString())).thenReturn("");
-    }
-
-    @Test
-    void shouldCompress_whenOverMaxCharsEvenIfUnderTurnCap() {
-        List<SessionTurn> turns = List.of(
-                SessionTurn.of("u1", "user", "a".repeat(40)),
-                SessionTurn.of("a1", "assistant", "b".repeat(40)),
-                SessionTurn.of("u2", "user", "c".repeat(40)));
-        assertThat(turns).hasSizeLessThan(2 + 2);
-        assertThat(L1Compressor.shouldCompress(turns, 2, 2, 100)).isTrue();
-    }
-
-    @Test
-    void shouldCompress_whenOverTurnCapEvenIfUnderChars() {
-        // 5 问答轮次 > near(2)+mid(2)
-        List<SessionTurn> turns = IntStream.range(0, 10)
-                .mapToObj(i -> SessionTurn.of("m" + i, i % 2 == 0 ? "user" : "assistant", "x"))
-                .toList();
-        assertThat(L1Compressor.countRounds(turns)).isEqualTo(5);
-        assertThat(L1Compressor.shouldCompress(turns, 2, 2, 100_000)).isTrue();
-    }
-
-    @Test
-    void shouldNotCompress_whenUnderBothCaps() {
-        List<SessionTurn> turns = List.of(
-                SessionTurn.of("u1", "user", "hi"),
-                SessionTurn.of("a1", "assistant", "hello"));
-        assertThat(L1Compressor.shouldCompress(turns, 2, 2, 100_000)).isFalse();
+        lenient().when(conversationRepo.findById(anyString())).thenReturn(Optional.empty());
     }
 
     @Test
@@ -143,7 +150,7 @@ class L1CompressorTest {
         ArgumentCaptor<Collection<String>> foldedCaptor = ArgumentCaptor.forClass(Collection.class);
         verify(store).upsert(
                 eq("u"), eq("default"), eq("c1"),
-                midCaptor.capture(), farCaptor.capture(), foldedCaptor.capture(), eq(2), eq(2));
+                midCaptor.capture(), farCaptor.capture(), foldedCaptor.capture(), anyCollection(), eq(2), eq(2));
         assertThat(midCaptor.getValue()).containsEntry("a1", "摘要A");
         assertThat(midCaptor.getValue()).containsEntry("a2", "摘要A");
         assertThat(midCaptor.getValue()).doesNotContainKey("a0");
@@ -162,7 +169,8 @@ class L1CompressorTest {
         compressor.compress("u", "default", "c1", history);
 
         verify(store, never()).upsert(
-                anyString(), anyString(), anyString(), anyMap(), anyString(), anyCollection(), anyInt(), anyInt());
+                anyString(), anyString(), anyString(), anyMap(), anyString(),
+                anyCollection(), anyCollection(), anyInt(), anyInt());
         verify(llm, never()).complete(anyString(), anyString());
     }
 
@@ -199,7 +207,7 @@ class L1CompressorTest {
         ArgumentCaptor<Map<String, String>> midCaptor = ArgumentCaptor.forClass(Map.class);
         verify(store).upsert(
                 eq("u"), eq("default"), eq("c1"),
-                midCaptor.capture(), anyString(), anyCollection(), eq(2), eq(2));
+                midCaptor.capture(), anyString(), anyCollection(), anyCollection(), eq(2), eq(2));
         assertThat(midCaptor.getValue()).containsEntry("a1", "已有摘要");
         assertThat(midCaptor.getValue()).containsEntry("a2", "已有摘要2");
         verify(llm, never()).complete(eq("mid-system"), anyString());
@@ -257,7 +265,7 @@ class L1CompressorTest {
         ArgumentCaptor<Collection<String>> foldedCaptor = ArgumentCaptor.forClass(Collection.class);
         verify(store).upsert(
                 eq("u"), eq("default"), eq("c1"),
-                midCaptor.capture(), eq("叠加远窗"), foldedCaptor.capture(), eq(2), eq(2));
+                midCaptor.capture(), eq("叠加远窗"), foldedCaptor.capture(), anyCollection(), eq(2), eq(2));
         // mid = r2+r3 → a2 复用, a3 新建；a1 已进 Far
         assertThat(midCaptor.getValue()).doesNotContainKey("a1");
         assertThat(midCaptor.getValue()).containsEntry("a2", "Mid摘要A2");
@@ -291,7 +299,7 @@ class L1CompressorTest {
         ArgumentCaptor<String> farCaptor = ArgumentCaptor.forClass(String.class);
         verify(store).upsert(
                 eq("u"), eq("default"), eq("c1"),
-                anyMap(), farCaptor.capture(), anyCollection(), eq(2), eq(2));
+                anyMap(), farCaptor.capture(), anyCollection(), anyCollection(), eq(2), eq(2));
         assertThat(farCaptor.getValue()).isEqualTo("稳定远窗");
     }
 
@@ -337,10 +345,66 @@ class L1CompressorTest {
             assertThat(maxInCritical.get()).isEqualTo(1);
             verify(store, times(2)).find("c1");
             verify(store, atLeastOnce()).upsert(
-                    anyString(), anyString(), eq("c1"), anyMap(), anyString(), anyCollection(), anyInt(), anyInt());
+                    anyString(), anyString(), eq("c1"), anyMap(), anyString(),
+                    anyCollection(), anyCollection(), anyInt(), anyInt());
         } finally {
             hold.countDown();
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void compress_taskKind_readsWorkspaceL2Scope() {
+        ChatConversationEntity conv = new ChatConversationEntity();
+        conv.setId("c1");
+        conv.setKind("task");
+        conv.setWorkspaceId("ws-1");
+        when(conversationRepo.findById("c1")).thenReturn(Optional.of(conv));
+        when(l2StateStore.assembleWorkspaceBlock("ws-1", "default"))
+                .thenReturn("[workspace L2] plan/step: 完成");
+        when(llm.complete(eq("far-system"), anyString())).thenReturn("远窗");
+
+        List<SessionTurn> history = List.of(
+                SessionTurn.of("u0", "user", "Q0"),
+                SessionTurn.of("a0", "assistant", "A0"),
+                SessionTurn.of("u1", "user", "Q1"),
+                SessionTurn.of("a1", "assistant", "A1"),
+                SessionTurn.of("u2", "user", "Q2"),
+                SessionTurn.of("a2", "assistant", "A2"),
+                SessionTurn.of("u3", "user", "Q3"),
+                SessionTurn.of("a3", "assistant", "A3"),
+                SessionTurn.of("u4", "user", "Q4"),
+                SessionTurn.of("a4", "assistant", "A4"));
+
+        compressor.compress("u", "default", "c1", history);
+
+        verify(l2StateStore).assembleWorkspaceBlock("ws-1", "default");
+        verify(l2StateStore, never()).assembleSystemBlock(anyString(), anyString());
+        // far-fold 注入 workspace L2 块，避免折叠时污染 user scope
+        ArgumentCaptor<String> farUserCaptor = ArgumentCaptor.forClass(String.class);
+        verify(llm).complete(eq("far-system"), farUserCaptor.capture());
+        assertThat(farUserCaptor.getValue()).contains("[workspace L2] plan/step: 完成");
+    }
+
+    @Test
+    void extractShortConclusion_twoSentencesZeroLlm() {
+        // §6.5 v9：task Mid 短结论机械截取前 2 句，零 LLM
+        String content = "第一句陈述事实。第二句给出结论！第三句不应出现？还有第四句。";
+        assertThat(L1Compressor.extractShortConclusion(content))
+                .isEqualTo("第一句陈述事实。第二句给出结论！");
+    }
+
+    @Test
+    void extractShortConclusion_noPunctuation_capsLength() {
+        String content = "没有标点的长正文".repeat(30);
+        String result = L1Compressor.extractShortConclusion(content);
+        assertThat(result).endsWith("…");
+        assertThat(result.length()).isLessThanOrEqualTo(121);
+    }
+
+    @Test
+    void extractShortConclusion_blank_returnsEmpty() {
+        assertThat(L1Compressor.extractShortConclusion("  ")).isEmpty();
+        assertThat(L1Compressor.extractShortConclusion(null)).isEmpty();
     }
 }
