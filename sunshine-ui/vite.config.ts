@@ -9,7 +9,8 @@ export default defineConfig(({ mode }) => {
   const apiProxyTarget = mode === 'e2e-mock' ? 'http://127.0.0.1:8001' : 'http://127.0.0.1:8000'
 
   // biz Admin CRUD 直连 biz-simulator :8700（聚合 OA / Finance / HR）
-  const bizTarget = 'http://ecs4c16g:8700'
+  const bizTarget = process.env.VITE_BIZ_TARGET || 'http://ecs4c16g:8700'
+  const minioTarget = process.env.VITE_MINIO_TARGET || 'http://ecs4c16g:9000'
   const mockBizProxy = {
     '/api/biz/finance': {
       target: bizTarget,
@@ -30,7 +31,7 @@ export default defineConfig(({ mode }) => {
     // MinIO 图片同源代理：https 页面（basicSsl）加载 http 图片会被 mixed-content 拦截，
     // 回显统一转成 /minio-images/<bucket>/<key> 相对路径经此代理取图
     '/minio-images': {
-      target: 'http://ecs4c16g:9000',
+      target: minioTarget,
       changeOrigin: true,
       rewrite: (path: string) => path.replace(/^\/minio-images/, ''),
     },
