@@ -1,6 +1,8 @@
 package com.sunshine.orchestrator.controller;
 
+import com.sunshine.common.core.exception.BizException;
 import com.sunshine.orchestrator.config.ReactiveBlocking;
+import com.sunshine.orchestrator.conversation.ConversationForkService;
 import com.sunshine.orchestrator.conversation.ConversationService;
 import com.sunshine.orchestrator.conversation.dto.ConversationDetailDto;
 import com.sunshine.orchestrator.conversation.dto.ConversationSearchDto;
@@ -9,6 +11,7 @@ import com.sunshine.orchestrator.conversation.dto.MessagePageDto;
 import com.sunshine.orchestrator.conversation.dto.UpdateCheckoutRequest;
 import com.sunshine.orchestrator.conversation.dto.UpdateTitleRequest;
 import com.sunshine.orchestrator.conversation.entity.ChatConversationEntity;
+import com.sunshine.orchestrator.exception.OrchestratorErrorCode;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -22,12 +25,14 @@ import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequiredArgsConstructor
 public class ConversationController {
 
     private final ConversationService conversationService;
+    private final ConversationForkService conversationForkService;
 
     @GetMapping("/conversations")
     public Mono<?> list(
@@ -50,7 +55,7 @@ public class ConversationController {
     public Mono<ConversationSummaryDto> create(
             @RequestHeader("x-user-id") String userId,
             @RequestHeader(value = "x-tenant-id", defaultValue = "default") String tenantId,
-            @RequestBody(required = false) java.util.Map<String, Object> body) {
+            @RequestBody(required = false) Map<String, Object> body) {
         return ReactiveBlocking.call(() -> {
             String kind = body != null ? (String) body.getOrDefault("kind", "chat") : "chat";
             String workspaceId = body != null ? (String) body.get("workspaceId") : null;
@@ -73,10 +78,7 @@ public class ConversationController {
             @PathVariable("id") String id,
             @RequestHeader("x-user-id") String userId,
             @RequestHeader(value = "x-tenant-id", defaultValue = "default") String tenantId) {
-        return ReactiveBlocking.call(() -> {
-            ChatConversationEntity conv = conversationService.getOwned(id, userId, tenantId);
-            return ConversationDetailDto.from(conv, conversationService.getMessages(id, userId, tenantId));
-        });
+        return ReactiveBlocking.call(() -> conversationService.getConversationDetail(id, userId, tenantId));
     }
 
     @GetMapping("/conversations/{id}/messages")
@@ -113,6 +115,22 @@ public class ConversationController {
             ChatConversationEntity conv = conversationService.updateCheckoutPath(
                     id, userId, tenantId, body.getCheckoutPath());
             return ConversationSummaryDto.from(conv);
+        });
+    }
+
+    @PostMapping("/conversations/{id}/fork")
+    public Mono<ConversationSummaryDto> fork(
+            @PathVariable("id") String id,
+            @RequestBody(required = false) Map<String, Object> body,
+            @RequestHeader("x-user-id") String userId,
+            @RequestHeader(value = "x-tenant-id", defaultValue = "default") String tenantId) {
+        return ReactiveBlocking.call(() -> {
+            Object rawAnchor = body != null ? body.get("messageId") : null;
+            // 锚点缺失/非字符串/空白一律按「消息不存在」拒绝：不进 service 才能避免 findById(null) 的 500
+            if (!(rawAnchor instanceof String messageId) || messageId.isBlank()) {
+                throw new BizException(OrchestratorErrorCode.FORK_NOT_ALLOWED);
+            }
+            return ConversationSummaryDto.from(conversationForkService.fork(id, messageId, userId, tenantId));
         });
     }
 

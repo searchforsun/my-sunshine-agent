@@ -1,6 +1,7 @@
 package com.sunshine.bff.client;
 
 import com.sunshine.bff.model.ChatRequest;
+import com.sunshine.bff.model.ForkConversationRequest;
 import com.sunshine.bff.model.UpdateCheckoutRequest;
 import com.sunshine.bff.model.UpdateTitleRequest;
 import lombok.extern.slf4j.Slf4j;
@@ -163,6 +164,19 @@ public class OrchestratorClient {
             String id, UpdateCheckoutRequest body, String userId, String tenantId) {
         return webClient.patch()
                 .uri("/conversations/{id}/checkout", id)
+                .header("x-user-id", userId)
+                .header("x-tenant-id", tenantId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(body)
+                .retrieve()
+                .onStatus(HttpStatusCode::is4xxClientError, this::toStatusException)
+                .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {});
+    }
+
+    public Mono<Map<String, Object>> forkConversation(
+            String id, ForkConversationRequest body, String userId, String tenantId) {
+        return webClient.post()
+                .uri("/conversations/{id}/fork", id)
                 .header("x-user-id", userId)
                 .header("x-tenant-id", tenantId)
                 .contentType(MediaType.APPLICATION_JSON)
@@ -349,6 +363,18 @@ public class OrchestratorClient {
                         .queryParam("userId", userId)
                         .queryParam("tenantId", tenantId != null ? tenantId : "default")
                         .build())
+                .retrieve()
+                .onStatus(HttpStatusCode::is4xxClientError, this::toStatusException)
+                .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {});
+    }
+
+    /** workspace 作用域 L2 列表（task 会话写路径产物）。 */
+    public Mono<Map<String, Object>> listContextL2Workspace(String workspaceId, String tenantId) {
+        return webClient.get()
+                .uri(uriBuilder -> uriBuilder
+                        .path("/api/admin/context/workspace/{workspaceId}/l2")
+                        .queryParam("tenantId", tenantId != null ? tenantId : "default")
+                        .build(workspaceId))
                 .retrieve()
                 .onStatus(HttpStatusCode::is4xxClientError, this::toStatusException)
                 .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {});

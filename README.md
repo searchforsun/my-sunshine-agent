@@ -16,7 +16,7 @@
 | **工具体系** | `@SunshineTool` SDK + MCP 双通道注册，Catalog ID 统一寻址；工具语义检索（Milvus 索引每轮 Top-K 注入）；HITL 二次确认；沙箱工具（exec/grep/glob）取消语义 + 同命令重试禁绝 |
 | **RAG** | Milvus + ES 混合检索 + Rerank，Query 改写收敛于 rag-service 检索管道；`(tenant,kb)` 配置版本生命周期（draft→评测→active）；corpus-50 评测集 + CI 门禁 |
 | **模型层** | 模型注册表（MySQL SSOT，API Key AES 加密）· `call_site` 多模型场景路由（`model=auto` 按调用点选路）· 语义缓存 + 熔断 · 用量计量（token 落库 + 日聚合 + 成本估算）+ 租户配额 429 |
-| **平台工程** | 多租户隔离 · Sa-Token 统一认证 · SSE 断点续传（Redis 缓冲 + seq）· 审计链路（RocketMQ → MySQL/ES）· SkyWalking + Prometheus + Grafana + Sentinel 全栈可观测 · orchestrator 物理无状态 |
+| **平台工程** | 多租户隔离 · Sa-Token 统一认证 · SSE 断点续传（Redis 缓冲 + seq）· 审计链路（MySQL 直写；`rocketmq.enabled` 可回切 MQ 通道）· SkyWalking + Prometheus + Grafana + Sentinel 全栈可观测 · orchestrator 物理无状态 |
 | **过程时间线** | SSE 流式时间线（intent → think → tasks → tool → generate）：子 Agent/Worker 抽屉、TaskBoard 面板、决策卡、加载技能步骤、Usage 状态栏（轮次/输入输出/上下文），前端零话术硬编码 |
 
 ## 架构概览
@@ -48,7 +48,7 @@ Gateway (:8000, Sa-Token JWT + Sentinel) ──▶ BFF (:8001, SSE 透传) ─�
 | **Agent** | AgentScope-Java | 2.0（native-first）|
 | **认证** | Sa-Token（JWT + Redis） | 1.45.0 |
 | **向量库** | Milvus + Elasticsearch | 2.6.x / 7.17 |
-| **消息队列** | Apache RocketMQ | 5.3.2 |
+| **消息队列** | Apache RocketMQ | 5.3.2（当前 `rocketmq.enabled: false`，审计/用量走 MySQL 直写降级） |
 | **可观测** | SkyWalking · Micrometer · Prometheus · Grafana · Sentinel | 9.7.0 |
 | **前端** | Vue 3 + TypeScript + Naive UI + Vite | — |
 
@@ -189,7 +189,7 @@ mvn test -pl orchestrator -am "-Dgroups=integration" "-Dtest=ChatIntegrationTest
 | MySQL | 3306 | root / root123 |
 | Redis | 6379 | redis123 |
 | Milvus | 19530 | — |
-| RocketMQ | 9876 | — |
+| RocketMQ | 9876 | —（当前停用：审计/用量 MySQL 直写） |
 | Elasticsearch | 9200 | — |
 | SkyWalking OAP / UI | 11800 / 8084 | — |
 | Prometheus | 9090 | — |

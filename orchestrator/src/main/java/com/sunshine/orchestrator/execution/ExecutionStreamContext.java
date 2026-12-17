@@ -5,6 +5,8 @@ import com.sunshine.orchestrator.context.AssembledContext;
 import com.sunshine.orchestrator.plan.ResumeInteractionHint;
 import com.sunshine.orchestrator.routing.ExecutionPlan;
 
+import java.util.List;
+
 /**
  * 执行层流式上下文 — 从 ChatController 传入 Dispatcher / Executor
  */
@@ -31,7 +33,11 @@ public record ExecutionStreamContext(
         /** 会话类型：chat / task（task 会话使用更高的 ReAct 轮数上限） */
         String conversationKind,
         /** 会话绑定模型 override（MAIN chat） */
-        String modelOverride) {
+        String modelOverride,
+        /** 会话思考深度（minimal|low|medium|high；仅 MAIN；空则走注册表 request_extras 缺省） */
+        String reasoningEffort,
+        /** 本轮聊天图片 URL（仅 MAIN ReAct 当前用户消息多模态下发；null 安全） */
+        List<String> imageUrls) {
     public ExecutionStreamContext(
             String conversationId,
             String assistantMsgId,
@@ -44,7 +50,7 @@ public record ExecutionStreamContext(
             ExecutionPlan plan) {
         this(conversationId, assistantMsgId, userContent, memory,
                 existingContent, existingReasoning,
-                userId, tenantId, null, plan, null, null, null, false, false, null, null, null, null);
+                userId, tenantId, null, plan, null, null, null, false, false, null, null, null, null, null, null);
     }
 
     public ExecutionStreamContext(
@@ -68,7 +74,7 @@ public record ExecutionStreamContext(
         this(conversationId, assistantMsgId, userContent, memory,
                 existingContent, existingReasoning,
                 userId, tenantId, null, plan, persistedPlanId, workflowHitl, resumeInteraction,
-                workflowHitlPreApproved, reactRestart, existingStepsJson, personalRules, conversationKind, null);
+                workflowHitlPreApproved, reactRestart, existingStepsJson, personalRules, conversationKind, null, null, null);
     }
 
     /** 含 kbId、无 modelOverride（测试与旧调用兼容） */
@@ -94,7 +100,7 @@ public record ExecutionStreamContext(
         this(conversationId, assistantMsgId, userContent, memory,
                 existingContent, existingReasoning,
                 userId, tenantId, kbId, plan, persistedPlanId, workflowHitl, resumeInteraction,
-                workflowHitlPreApproved, reactRestart, existingStepsJson, personalRules, conversationKind, null);
+                workflowHitlPreApproved, reactRestart, existingStepsJson, personalRules, conversationKind, null, null, null);
     }
 
     public ExecutionStreamContext(
@@ -114,7 +120,7 @@ public record ExecutionStreamContext(
         this(conversationId, assistantMsgId, userContent, memory,
                 existingContent, existingReasoning,
                 userId, tenantId, null, plan, persistedPlanId, workflowHitl, resumeInteraction,
-                workflowHitlPreApproved, false, null, null, null, null);
+                workflowHitlPreApproved, false, null, null, null, null, null, null);
     }
 
     public ExecutionStreamContext withPlan(ExecutionPlan newPlan) {
@@ -123,7 +129,7 @@ public record ExecutionStreamContext(
                 existingContent, existingReasoning,
                 userId, tenantId, kbId, newPlan, persistedPlanId, workflowHitl, resumeInteraction,
                 workflowHitlPreApproved, reactRestart, existingStepsJson, personalRules, conversationKind,
-                modelOverride);
+                modelOverride, reasoningEffort, imageUrls);
     }
 
     public ExecutionStreamContext withPersistedPlanId(String planId) {
@@ -132,7 +138,7 @@ public record ExecutionStreamContext(
                 existingContent, existingReasoning,
                 userId, tenantId, kbId, plan, planId, workflowHitl, resumeInteraction,
                 workflowHitlPreApproved, reactRestart, existingStepsJson, personalRules, conversationKind,
-                modelOverride);
+                modelOverride, reasoningEffort, imageUrls);
     }
 
     /** Workflow tool 节点 HITL — 跨线程随 streamCtx 传递，勿用 ThreadLocal */
@@ -142,7 +148,7 @@ public record ExecutionStreamContext(
                 existingContent, existingReasoning,
                 userId, tenantId, kbId, plan, persistedPlanId, binding, resumeInteraction,
                 workflowHitlPreApproved, reactRestart, existingStepsJson, personalRules, conversationKind,
-                modelOverride);
+                modelOverride, reasoningEffort, imageUrls);
     }
 
     public ExecutionStreamContext withResumeInteraction(ResumeInteractionHint hint) {
@@ -151,7 +157,7 @@ public record ExecutionStreamContext(
                 existingContent, existingReasoning,
                 userId, tenantId, kbId, plan, persistedPlanId, workflowHitl, hint,
                 workflowHitlPreApproved, reactRestart, existingStepsJson, personalRules, conversationKind,
-                modelOverride);
+                modelOverride, reasoningEffort, imageUrls);
     }
 
     /** HITL 续跑 re-await 已确认，跳过 ToolNodeHandler 二次确认 */
@@ -160,6 +166,6 @@ public record ExecutionStreamContext(
                 conversationId, assistantMsgId, userContent, memory,
                 existingContent, existingReasoning,
                 userId, tenantId, kbId, plan, persistedPlanId, workflowHitl, null, true, reactRestart,
-                existingStepsJson, personalRules, conversationKind, modelOverride);
+                existingStepsJson, personalRules, conversationKind, modelOverride, reasoningEffort, imageUrls);
     }
 }

@@ -19,11 +19,15 @@ export interface ConversationSummary {
   kbId?: string | null
   /** 会话绑定模型（注册表 model_name） */
   modelName?: string | null
+  /** 会话思考深度（minimal|low|medium|high）；null=跟随注册表 request_extras 缺省 */
+  reasoningEffort?: string | null
   /** chat / task */
   kind?: string
   workspaceId?: string | null
   /** task 会话的 checkout 目录（/workspace/branches/{checkoutId}） */
   checkoutPath?: string | null
+  /** 分叉源会话 id；本会话为原生会话时为 null */
+  forkedFromConvId?: string | null
 }
 
 /** 聚合搜索返回项：在会话摘要基础上附带命中消息正文摘要 */
@@ -54,10 +58,14 @@ export interface ConversationMessage {
   executionPreference?: ExecutionMode
   /** usage_json 原始字符串（chatStore.parseMessageUsage 解析） */
   usage?: string
+  /** 用户消息附带的图片 URL（Task 3 落库，会话详情回传） */
+  imageUrls?: string[]
 }
 
 export interface ConversationDetail extends ConversationSummary {
   messages: ConversationMessage[]
+  /** 是否仍有更早历史：详情只含最近消息窗口，更早历史经 getConversationMessages 游标分页拉取 */
+  hasMore: boolean
 }
 
 function toTimestamp(iso: string | undefined): number {
@@ -92,9 +100,11 @@ function mapSummary(raw: Record<string, unknown>): ConversationSummary {
     executionPreference: mapStoredExecutionPreference(pref),
     kbId: typeof raw.kbId === 'string' ? raw.kbId : null,
     modelName: typeof raw.modelName === 'string' ? raw.modelName : null,
+    reasoningEffort: typeof raw.reasoningEffort === 'string' ? raw.reasoningEffort : null,
     kind: typeof raw.kind === 'string' ? raw.kind : undefined,
     workspaceId: typeof raw.workspaceId === 'string' ? raw.workspaceId : null,
     checkoutPath: typeof raw.checkoutPath === 'string' ? raw.checkoutPath : null,
+    forkedFromConvId: typeof raw.forkedFromConvId === 'string' ? raw.forkedFromConvId : null,
   }
 }
 
@@ -148,6 +158,7 @@ function parseMessage(m: Record<string, unknown>): ConversationMessage {
     executionPlanId: typeof m.executionPlanId === 'string' ? m.executionPlanId : undefined,
     executionPreference: mapStoredExecutionPreference(m.executionPreference),
     usage: typeof m.usage === 'string' ? m.usage : undefined,
+    imageUrls: parseImageUrls(m.imageUrls),
   }
   if (msg.role === 'assistant') {
     sanitizePlanAssistantMessage(msg)
@@ -157,9 +168,16 @@ function parseMessage(m: Record<string, unknown>): ConversationMessage {
   return msg
 }
 
+/** imageUrls 仅收非空字符串数组，坏数据静默丢弃（与 chatStore.parseMessageImageUrls 同口径） */
+function parseImageUrls(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const urls = raw.filter((u): u is string => typeof u === 'string' && u.length > 0)
+  return urls.length ? urls : undefined
+}
+
 function mapDetail(raw: Record<string, unknown>): ConversationDetail {
   const messages = (raw.messages as Record<string, unknown>[] | undefined ?? []).map(parseMessage)
-  return { ...mapSummary(raw), messages }
+  return { ...mapSummary(raw), messages, hasMore: raw.hasMore === true }
 }
 
 /** 游标分页结果：messages 升序，hasMore 指示更早历史仍存在 */
@@ -289,6 +307,22 @@ export async function updateConversationCheckout(id: string, checkoutPath: strin
     body: JSON.stringify({ checkoutPath }),
   })
   await parseBffPayload(res, { allowEmptyData: true })
+}
+
+/** 从指定已完成消息分叉出新会话（后端拷贝前缀消息 + 继承上下文派生状态） */
+export async function forkConversation(
+  id: string,
+  messageId: string,
+): Promise<ConversationSummary> {
+  if (!isValidConversationId(id)) {
+    throw new ApiError('数据加载失败，请刷新重试', { kind: 'unknown' })
+  }
+  const res = await fetch(`${API_BASE()}/api/conversations/${id}/fork`, {
+    method: 'POST',
+    headers: apiHeaders(),
+    body: JSON.stringify({ messageId }),
+  })
+  return mapSummary(unwrapObject(await parseBffPayload(res)))
 }
 
 export async function deleteConversation(id: string): Promise<void> {

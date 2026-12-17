@@ -35,6 +35,15 @@ public class IntentRouter {
 
     /** 意图分类注入的近期轮次上限（L1 mid/near 尾部）。 */
     private static final int MAX_INTENT_CONTEXT_TURNS = 4;
+
+    /** 意图分类超长轮次保留头部字符数（任务描述/前置语境） */
+    private static final int MAX_TURN_HEAD_CHARS_FOR_CLASSIFY = 750;
+
+    /** 意图分类超长轮次保留尾部字符数（assistant 执行结论 / 用户最终问题） */
+    private static final int MAX_TURN_TAIL_CHARS_FOR_CLASSIFY = 1500;
+
+    /** 意图分类输出预算：思考型模型 reasoning 计入配额，256 会顶满截断致 content 为空 */
+    private static final int CLASSIFIER_MAX_TOKENS = 1024;
     private static final String PARAM_AGENT_IDS = "agentIds";
 
     private final PromptCatalogHolder catalogHolder;
@@ -58,18 +67,30 @@ public class IntentRouter {
         }
         String userContent = buildClassifierUserMessage(ctx);
 
-        ResolvedModelScene model = modelSceneResolver.resolve(ModelSceneKey.INTENT.key(), null);
+        ResolvedModelScene model = modelSceneResolver.resolve(ModelSceneKey.INTENT.key(), null, ctx.sessionModel());
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("model", model.effectiveModel());
         request.put("messages", List.of(
                 Map.of("role", "system", "content", classifierPrompt),
                 Map.of("role", "user", "content", userContent)
         ));
-        request.put("max_tokens", 256);
+        request.put("max_tokens", CLASSIFIER_MAX_TOKENS);
         request.put("temperature", 0);
         request.put("call_site", LlmGatewayClient.CALL_SITE_REWRITE);
+        if (StringUtils.hasText(ctx.sessionModel())) {
+            request.put("session_model", ctx.sessionModel().strip());
+        }
         if (StringUtils.hasText(model.fallbackModel())) {
             request.put("fallback_model", model.fallbackModel());
+        }
+        // 场景 extras 注入（temperature/reasoning_effort 等运行参数；model/messages/max_tokens/call_site 等
+        // 结构键已在上方显式装配，此处仅补缺，显式值优先——与 llm-gateway mergeRequestExtras 同语义）
+        if (model.extras() != null) {
+            model.extras().forEach((key, value) -> {
+                if (StringUtils.hasText(key) && value != null && !request.containsKey(key)) {
+                    request.put(key, value);
+                }
+            });
         }
 
         return llmGateway.completeRaw(request)
@@ -180,7 +201,15 @@ public class IntentRouter {
                 for (int i = from; i < turns.size(); i++) {
                     ChatTurn turn = turns.get(i);
                     if (turn != null && StringUtils.hasText(turn.content())) {
-                        sb.append(turn.role()).append(": ").append(turn.content().strip()).append('\n');
+                        // 意图分类只需语境信号：超长轮次首保 750（任务描述/前置语境）+ 尾保 1500
+                        // （assistant 执行结论 / 用户最终问题），中段过程文本省略，"…" 标记截断
+                        String clipped = turn.content().strip();
+                        if (clipped.length() > MAX_TURN_HEAD_CHARS_FOR_CLASSIFY + MAX_TURN_TAIL_CHARS_FOR_CLASSIFY) {
+                            clipped = clipped.substring(0, MAX_TURN_HEAD_CHARS_FOR_CLASSIFY)
+                                    + "\n…\n"
+                                    + clipped.substring(clipped.length() - MAX_TURN_TAIL_CHARS_FOR_CLASSIFY);
+                        }
+                        sb.append(turn.role()).append(": ").append(clipped).append('\n');
                     }
                 }
                 sb.append('\n');

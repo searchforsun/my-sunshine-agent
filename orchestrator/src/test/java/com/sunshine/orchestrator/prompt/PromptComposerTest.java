@@ -2,6 +2,7 @@ package com.sunshine.orchestrator.prompt;
 
 import com.sunshine.orchestrator.catalog.SkillBodyRenderer;
 import com.sunshine.orchestrator.catalog.SkillCatalogService;
+import com.sunshine.orchestrator.agent.runtime.ChatImageDeliveryResolver;
 import com.sunshine.orchestrator.config.AgentHitlProperties;
 import com.sunshine.orchestrator.context.AssembledContext;
 import com.sunshine.orchestrator.context.ContextGroupEstimator;
@@ -49,7 +50,8 @@ class PromptComposerTest {
         catalogHolder = new PromptCatalogHolder();
         catalogHolder.replace(PromptCatalogSnapshot.of(1L, defaultEntries()));
         composer = new PromptComposer(catalogHolder, skillCatalogService, skillBodyRenderer, hitlProperties,
-                new ContextGroupEstimator(new TokenEstimator()));
+                new ContextGroupEstimator(new TokenEstimator()),
+                new ChatImageDeliveryResolver("base64", ""));
     }
 
     @Test
@@ -325,7 +327,7 @@ class PromptComposerTest {
     void composeReactInputs_injectsSkillDirectory_neverFullOverlayForUntriggered() {
         // S-D：可发现层只注入名+描述目录，不灌未触发 skill 全文
         when(skillBodyRenderer.renderById(eq("skill-a"), any(), any())).thenReturn("OVERLAY-A");
-        when(skillCatalogService.renderDiscoverableForPrompt("chat", List.of("skill-a"), List.of(), 20, "default"))
+        when(skillCatalogService.renderDiscoverableForPrompt("chat", 20, "default"))
                 .thenReturn("- **policy-qa** 制度问答 — 制度查询");
         replaceCatalogTexts(Map.of(
                 "context.layer-prompt", "",

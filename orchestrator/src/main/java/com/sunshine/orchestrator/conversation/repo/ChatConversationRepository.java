@@ -50,6 +50,10 @@ public interface ChatConversationRepository extends JpaRepository<ChatConversati
             @Param("tenantId") String tenantId,
             @Param("workspaceId") String workspaceId);
 
+    /** 分叉标题递增：同 user + tenant 下标题以「（」开头的会话（fork 派生命名空间），精确序号在内存中比对 */
+    List<ChatConversationEntity> findByUserIdAndTenantIdAndTitleStartingWith(
+            String userId, String tenantId, String titlePrefix);
+
     @Query("""
             SELECT c FROM ChatConversationEntity c
             WHERE c.userId = :userId AND c.tenantId = :tenantId

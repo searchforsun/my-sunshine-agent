@@ -3,6 +3,7 @@ package com.sunshine.orchestrator.conversation;
 import com.sunshine.common.core.exception.BizException;
 import com.sunshine.orchestrator.audit.AuditService;
 import com.sunshine.orchestrator.exception.OrchestratorErrorCode;
+import com.sunshine.orchestrator.model.ReasoningEffortValues;
 import com.sunshine.orchestrator.conversation.dto.ConversationPageDto;
 import com.sunshine.orchestrator.conversation.dto.ConversationDetailDto;
 import com.sunshine.orchestrator.conversation.dto.ConversationSearchDto;
@@ -254,8 +255,21 @@ public class ConversationService {
                 .build();
     }
 
+    /**
+     * 会话详情 = 元数据 + 最近消息窗口（task 5 / chat 10，与前端首屏 pageSize 对齐）。
+     * 恢复链路对详情接口的调用量有界，更早历史由前端经 /messages 游标分页按需拉取。
+     */
+    @Transactional(readOnly = true)
+    public ConversationDetailDto getConversationDetail(String id, String userId, String tenantId) {
+        ChatConversationEntity conv = getOwned(id, userId, tenantId);
+        int window = "task".equals(conv.getKind()) ? 5 : 10;
+        MessagePageDto page = getMessagesPage(id, userId, tenantId, 0, window);
+        return ConversationDetailDto.of(conv, page.getMessages(), page.isHasMore());
+    }
+
     public static final String DEFAULT_TITLE = "新对话";
-    public static final int AUTO_TITLE_MAX_LEN = 15;
+    /** chat_conversation.title 列宽（VARCHAR 512），兜底标题超宽截断的边界 */
+    public static final int TITLE_COLUMN_MAX_LEN = 512;
 
     @Transactional
     public ChatConversationEntity updateTitle(String id, String userId, String tenantId, String title) {
@@ -274,7 +288,7 @@ public class ConversationService {
         return conversationRepo.save(conv);
     }
 
-    /** 首条 user 消息后立即从正文推导标题（仍为默认「新对话」时），避免流式过程中 loadDetail 回退 */
+    /** 首条 user 消息后立即取正文首行为标题（仍为默认「新对话」时），避免流式过程中 loadDetail 回退 */
     @Transactional
     public ChatConversationEntity autoTitleIfDefault(String id, String userId, String tenantId, String userContent) {
         if (userContent == null || userContent.isBlank()) {
@@ -284,14 +298,25 @@ public class ConversationService {
         if (!DEFAULT_TITLE.equals(conv.getTitle())) {
             return conv;
         }
-        return updateTitle(id, userId, tenantId, deriveAutoTitle(userContent));
+        return updateTitle(id, userId, tenantId, deriveFallbackTitle(userContent));
     }
 
-    public static String deriveAutoTitle(String userContent) {
-        String trimmed = userContent.strip();
-        return trimmed.length() > AUTO_TITLE_MAX_LEN
-                ? trimmed.substring(0, AUTO_TITLE_MAX_LEN)
-                : trimmed;
+    /**
+     * LLM 标题生成完成前的过渡标题：取首行、去 markdown 标记，超宽则截断到列宽上限。
+     * 截断对象是用户输入而非生成标题，仅作落库安全兜底。
+     */
+    public static String deriveFallbackTitle(String userContent) {
+        String firstLine = userContent.strip().replaceAll("^[#*`>\\-\\s]+", "");
+        int newlineIdx = firstLine.indexOf('\n');
+        if (newlineIdx >= 0) {
+            firstLine = firstLine.substring(0, newlineIdx).strip();
+        }
+        if (firstLine.isEmpty()) {
+            firstLine = userContent.strip();
+        }
+        return firstLine.length() > TITLE_COLUMN_MAX_LEN
+                ? firstLine.substring(0, TITLE_COLUMN_MAX_LEN)
+                : firstLine;
     }
 
     /** 记录本会话最近一次用户指定的执行模式（列名 execution_preference；取值 fast|pro|workflow） */
@@ -321,6 +346,19 @@ public class ConversationService {
         conversationRepo.save(conv);
     }
 
+    /** 记录本会话思考深度；非法值拒绝（防脏数据落库），空串视为清除 */
+    @Transactional
+    public void updateReasoningEffort(String id, String userId, String tenantId, String reasoningEffort) {
+        ChatConversationEntity conv = getOwned(id, userId, tenantId);
+        String normalized = StringUtils.hasText(reasoningEffort) ? reasoningEffort.strip() : null;
+        if (normalized != null && !ReasoningEffortValues.ALL.contains(normalized)) {
+            throw new BizException(OrchestratorErrorCode.INVALID_CHAT_REQUEST);
+        }
+        conv.setReasoningEffort(normalized);
+        conv.setUpdatedAt(Instant.now());
+        conversationRepo.save(conv);
+    }
+
     @Transactional
     public void delete(String id, String userId, String tenantId) {
         ChatConversationEntity conv = getOwned(id, userId, tenantId);
@@ -337,6 +375,35 @@ public class ConversationService {
     @Transactional
     public ChatMessageEntity appendMessage(String convId, String role, String content, String status) {
         return appendMessage(convId, role, content, status, null);
+    }
+
+    /** 图片 URL JSON 编解码器（静态无状态，复用实例） */
+    private static final com.fasterxml.jackson.databind.ObjectMapper IMAGE_URL_MAPPER =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /** 图片 URL 列表 → JSON 数组；null/空列表返回 null（列保持 NULL） */
+    public static String writeImageUrls(java.util.List<String> urls) {
+        if (urls == null || urls.isEmpty()) return null;
+        try { return IMAGE_URL_MAPPER.writeValueAsString(urls); }
+        catch (Exception e) { throw new IllegalStateException("imageUrls 序列化失败", e); }
+    }
+
+    /** JSON 数组 → 图片 URL 列表；null/空串/脏数据返回空列表 */
+    public static java.util.List<String> readImageUrls(String json) {
+        if (json == null || json.isBlank()) return java.util.List.of();
+        try { return IMAGE_URL_MAPPER.readValue(json,
+                IMAGE_URL_MAPPER.getTypeFactory().constructCollectionType(java.util.List.class, String.class)); }
+        catch (Exception e) { return java.util.List.of(); }
+    }
+
+    /** user 消息图片落库入口：复用 5 参链路后补写图片 JSON 列 */
+    @Transactional
+    public ChatMessageEntity appendMessage(
+            String convId, String role, String content, String status, String executionPreference,
+            java.util.List<String> imageUrls) {
+        ChatMessageEntity saved = appendMessage(convId, role, content, status, executionPreference);
+        saved.setImageUrlsJson(writeImageUrls(imageUrls));
+        return messageRepo.save(saved);
     }
 
     @Transactional

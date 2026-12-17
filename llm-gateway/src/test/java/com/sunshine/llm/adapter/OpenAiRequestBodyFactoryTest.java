@@ -75,6 +75,26 @@ class OpenAiRequestBodyFactoryTest {
     }
 
     @Test
+    void build_reasoningEffort_passedThroughWhenReasoningModel() {
+        ChatCompletionRequest request = new ChatCompletionRequest();
+        request.setModel("deepseek-v4-pro");
+        request.setReasoningEffort("low");
+        Map<String, Object> body = factory.build(request, true,
+                com.sunshine.llm.registry.ModelCapabilities.builder().reasoning(true).toolCall(true).build());
+        assertThat(body).containsEntry("reasoning_effort", "low");
+    }
+
+    @Test
+    void build_reasoningEffort_strippedWhenNonReasoningModel() {
+        ChatCompletionRequest request = new ChatCompletionRequest();
+        request.setModel("qwen-plus");
+        request.setReasoningEffort("low");
+        Map<String, Object> body = factory.build(request, true,
+                com.sunshine.llm.registry.ModelCapabilities.builder().reasoning(false).toolCall(true).build());
+        assertThat(body).doesNotContainKey("reasoning_effort");
+    }
+
+    @Test
     void build_mergesRequestExtrasForMissingKeys() {
         com.sunshine.llm.registry.ModelRegistryCache cache =
                 org.mockito.Mockito.mock(com.sunshine.llm.registry.ModelRegistryCache.class);

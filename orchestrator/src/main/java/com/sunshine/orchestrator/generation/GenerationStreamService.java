@@ -8,11 +8,13 @@ import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.stream.MapRecord;
 import org.springframework.data.redis.connection.stream.RecordId;
 import org.springframework.data.redis.connection.stream.StreamRecords;
+import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,6 +29,12 @@ public class GenerationStreamService {
 
     private static final String META_KEY_PREFIX = "sunshine:gen:";
     private static final String EVENTS_KEY_SUFFIX = ":events";
+    private static final String BYTES_KEY_SUFFIX = ":bytes";
+    private static final String ENTRIES_KEY_SUFFIX = ":entries";
+    /** 字节核算的周期门：每 128 条 seq 触发一次超限检查，避免每条 INCRBY 后都读账本 */
+    private static final long TRIM_INTERVAL_SEQ = 128;
+    /** 单条事件近似结构开销：entry + framing + meta hash 字段 + 账本键折算 */
+    private static final long APPROX_EVENT_OVERHEAD_BYTES = 192;
 
     private final StringRedisTemplate redis;
     private final GenerationProperties properties;
@@ -45,6 +53,7 @@ public class GenerationStreamService {
                 "intent", intent != null ? intent : ""
         );
         redis.opsForHash().putAll(metaKey, fields);
+        resetByteLedger(generationId);
         refreshTtl(generationId);
         return generationId;
     }
@@ -63,26 +72,70 @@ public class GenerationStreamService {
 
         redis.opsForStream().add(record);
         redis.opsForHash().put(metaKey(generationId), "lastSeq", String.valueOf(seq));
-        trimStreamIfNeeded(eventsKey, seq);
+        trimStreamIfNeeded(generationId, eventsKey, seq, text);
         refreshTtl(generationId);
     }
 
+    /** 单条事件近似字节数：text UTF-8 长度 + 每条固定结构开销（entry/framing/meta hash/账本键折算） */
+    private static long approxEventBytes(String text) {
+        return text.getBytes(StandardCharsets.UTF_8).length + APPROX_EVENT_OVERHEAD_BYTES;
+    }
+
     /**
-     * 近似裁剪事件流：长任务（pro/Planner-Executor）单 generation 可达数万条大 chunk
-     * （spawnPrompt/content 每条约 KB），无界增长会撑爆 Redis maxmemory 触发 LRU 逐出
-     * （曾逐出 meta hash 导致续连 SSE 500）。订阅方始终从 lastSeq 之后增量读、DB 有
-     * steps 兜底，裁剪旧条目不影响续连。仅周期执行降低写放大。
+     * 事件流字节预算裁剪：spawnPrompt 类巨型事件（单条可达数百 KB）使按条数裁剪失效
+     * （6 万条 × 平均 48KB 仍达 GB 级，曾撑爆 Redis maxmemory 触发 LRU 逐出 meta）。
+     * Redis Streams 无原生按字节裁剪，故维护「字节数 + 条目数」双计数账本近似核算：
+     * 追加期 INCRBY 累计，周期门（每 128 条）超预算时按字节占比换算保留条数，
+     * XTRIM ~ MAXLEN 近似裁掉旧段，账本重锚为半预算，漂移随追加自校正。订阅方始终
+     * 从 lastSeq 之后增量读、DB 有 steps 兜底，裁剪旧条目不影响续连。
      */
-    private void trimStreamIfNeeded(String eventsKey, long seq) {
-        long maxStreamLen = properties.maxStreamLen();
-        if (maxStreamLen <= 0 || seq % 128 != 0) {
+    private void trimStreamIfNeeded(String generationId, String eventsKey, long seq, String text) {
+        long maxStreamBytes = properties.maxStreamBytes();
+        if (maxStreamBytes <= 0) {
             return;
         }
-        redis.opsForStream().trim(eventsKey, maxStreamLen, true);
+        String bytesKey = bytesKey(generationId);
+        String entriesKey = entriesKey(generationId);
+        redis.opsForValue().increment(bytesKey, approxEventBytes(text));
+        Long entries = redis.opsForValue().increment(entriesKey, 1);
+        redis.expire(bytesKey, Duration.ofSeconds(properties.ttlSec()));
+        redis.expire(entriesKey, Duration.ofSeconds(properties.ttlSec()));
+        if (seq % TRIM_INTERVAL_SEQ != 0 || entries == null) {
+            return;
+        }
+        String bytesValue = redis.opsForValue().get(bytesKey);
+        if (bytesValue == null) {
+            return;
+        }
+        long approxBytes = Long.parseLong(bytesValue);
+        if (approxBytes <= maxStreamBytes) {
+            return;
+        }
+        // 保留最近一半预算对应条数（MAXLEN 近似裁剪，实际保留数按基数树节点取整）
+        long keepEntries = Math.max(1, Math.round(entries * ((double) maxStreamBytes / 2 / approxBytes)));
+        redis.opsForStream().trim(eventsKey, keepEntries, true);
+        redis.opsForValue().set(bytesKey, String.valueOf(maxStreamBytes / 2));
+        redis.opsForValue().set(entriesKey, String.valueOf(keepEntries));
+    }
+
+    /**
+     * 创建 generation 时重置字节账本（generationId 全局唯一，不重置会跨代漂移）。
+     */
+    private void resetByteLedger(String generationId) {
+        redis.delete(bytesKey(generationId));
+        redis.delete(entriesKey(generationId));
     }
 
     public void updateStatus(String generationId, GenerationStatus status) {
         redis.opsForHash().put(metaKey(generationId), "status", status.name());
+        if (isTerminal(status)) {
+            // 终态后仅保留短 TTL（默认 10min）：覆盖页面刷新续连窗口后即回收，
+            // 防止大事件流（单流可达 GB 级）滞留 Redis 直至运行期 TTL（4h）
+            Duration terminalTtl = Duration.ofSeconds(properties.terminalTtl());
+            redis.expire(metaKey(generationId), terminalTtl);
+            redis.expire(eventsKey(generationId), terminalTtl);
+            return;
+        }
         refreshTtl(generationId);
     }
 
@@ -157,6 +210,33 @@ public class GenerationStreamService {
                 .takeUntilOther(terminalSignal.asMono());
     }
 
+    /**
+     * SSE 心跳：SSE 规范注释行（": " 前缀），非 data 行，浏览器 EventSource 与项目
+     * 自研解析（sseParse.ts 只认 data:/id:）天然忽略。长异步等待（spawn/worker/exec
+     * 的 await 观察窗口）期间无任何业务事件，读空闲超时（Gateway response-timeout 为
+     * 「信号间空闲」语义）会强制断开连接 → 前端消息误标失败/中断、触发孤儿取消链路。
+     * 周期注释行重置上游计时器，与业务事件 merge 后下发。
+     *
+     * <p>主业务流经 {@code takeUntilOther(heartbeatTerminated())} 联动：merge 等待所有
+     * 源完成，无限心跳流若直接并入会导致终态 done 快照下发后连接不关闭（前端 loading
+     * 卡死、会话队列不能出队）。用法：
+     * <pre>{@code
+     * Flux.merge(business.takeUntilOther(streamService.heartbeatTerminated()),
+     *            streamService.heartbeat())
+     * }</pre>
+     * 业务流终止即取消心跳订阅；若仅心跳侧出现订阅泄漏，interval 流随连接断开由
+     * doOnCancel/doOnError 链路回收。
+     */
+    public Flux<ServerSentEvent<String>> heartbeat() {
+        return Flux.interval(Duration.ofMillis(properties.heartbeatInterval()))
+                .map(tick -> ServerSentEvent.<String>builder().comment("keep-alive").build());
+    }
+
+    /** 心跳维持期发出的空信号：主业务流 takeUntilOther 的终止源（见 {@link #heartbeat()}） */
+    public Mono<Void> heartbeatTerminated() {
+        return heartbeat().then();
+    }
+
     private static boolean isTerminal(GenerationStatus status) {
         return status == GenerationStatus.COMPLETED
                 || status == GenerationStatus.FAILED
@@ -183,6 +263,14 @@ public class GenerationStreamService {
 
     private static String eventsKey(String generationId) {
         return META_KEY_PREFIX + generationId + EVENTS_KEY_SUFFIX;
+    }
+
+    private static String bytesKey(String generationId) {
+        return META_KEY_PREFIX + generationId + BYTES_KEY_SUFFIX;
+    }
+
+    private static String entriesKey(String generationId) {
+        return META_KEY_PREFIX + generationId + ENTRIES_KEY_SUFFIX;
     }
 
     private static String streamId(long seq) {

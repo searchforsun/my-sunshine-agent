@@ -6,6 +6,15 @@ function msg(id: string, role: 'user' | 'assistant', content: string, seq?: numb
   return { id, role, content, seq }
 }
 
+function tmsg(id: string, role: 'user' | 'assistant', content: string, atMs: number, seq?: number, status?: string): ChatMessage {
+  return {
+    id, role, content, seq,
+    status: status as ChatMessage['status'],
+    timelineStartedAt: atMs,
+    createdAt: atMs,
+  } as ChatMessage
+}
+
 describe('mergeRestoredMessages', () => {
   it('保留后端尚未落库的最新缓存消息（seq 缺失时不得丢弃）', () => {
     // 刷新窗口：后端 commitFinal 尚未完成，API 只返回旧窗口（seq 1-4），
@@ -28,23 +37,39 @@ describe('mergeRestoredMessages', () => {
     expect(merged[merged.length - 1].role).toBe('assistant')
   })
 
-  it('分页窗口合并时不把窗口外的更早消息重复追加', () => {
-    // API 只返回最近窗口（seq 5-7），缓存全量（seq 1-7）：seq 1-4 不得被追加
+  it('分页窗口合并时背回窗口之下的连续前缀历史', () => {
+    // API 只返回最近窗口（seq 5-7），缓存含更早历史（seq 1-4）：
+    // 窗口之下是连续前缀，直接背回完整呈现，无需等触顶加载
     const windowApi = [
-      msg('m5', 'assistant', '第五', 5),
-      msg('m6', 'user', '第六', 6),
-      msg('m7', 'assistant', '第七', 7),
+      tmsg('m5', 'assistant', '第五', 5000, 5),
+      tmsg('m6', 'user', '第六', 6000, 6),
+      tmsg('m7', 'assistant', '第七', 7000, 7),
     ]
     const cached = [
-      msg('m1', 'user', '一', 1),
-      msg('m2', 'assistant', '二', 2),
-      msg('m3', 'user', '三', 3),
-      msg('m4', 'assistant', '四', 4),
+      tmsg('m1', 'user', '一', 1000, 1),
+      tmsg('m2', 'assistant', '二', 2000, 2),
+      tmsg('m3', 'user', '三', 3000, 3),
+      tmsg('m4', 'assistant', '四', 4000, 4),
       ...windowApi,
     ]
     const merged = mergeRestoredMessages(windowApi, cached)
-    expect(merged).toHaveLength(3)
-    expect(merged.map(m => m.id)).toEqual(['m5', 'm6', 'm7'])
+    expect(merged).toHaveLength(7)
+    expect(merged.map(m => m.id)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'])
+  })
+
+  it('窗口范围内缺失的缓存消息不背回，防止已删数据复活', () => {
+    // API 窗口 seq 1/2/4（seq 3 已被删除），缓存残留 seq 3：位于窗口内，不得背回
+    const api = [
+      msg('m1', 'user', '一', 1),
+      msg('m2', 'assistant', '二', 2),
+      msg('m4', 'assistant', '四', 4),
+    ]
+    const cached = [
+      ...api,
+      msg('m3', 'user', '三(已删)', 3),
+    ]
+    const merged = mergeRestoredMessages(api, cached)
+    expect(merged.map(m => m.id)).toEqual(['m1', 'm2', 'm4'])
   })
 
   it('缓存存在 API 未返回的更高 seq 消息时按 seq 增量追加尾部', () => {
@@ -75,5 +100,38 @@ describe('mergeRestoredMessages', () => {
     const api = [msg('m1', 'user', '一', 1)]
     const merged = mergeRestoredMessages(api, null)
     expect(merged).toEqual(api)
+  })
+
+  it('中断轮次按发送时间戳归位，不被挤到后续已完成轮次之后', () => {
+    // API 仅返回最近窗口 C3,C4（时间 3000/4000）；缓存含发生在时间轴中间的中断回答 B（2500，无 seq）。
+    // 重构后每条消息都有发送时间戳，排序以时间戳为唯一权威，B 应排在 C 之前。
+    const api = [
+      tmsg('c3', 'user', '问题C', 3000, 3),
+      tmsg('c4', 'assistant', '回答C', 4000, 4),
+    ]
+    const cached = [
+      tmsg('a1', 'user', '问题A', 1000, 1),
+      tmsg('a2', 'assistant', '回答A', 2000, 2),
+      tmsg('b_interrupt', 'assistant', '回答B(中断)', 2500, undefined, 'interrupted'),
+      ...api,
+    ]
+    const merged = mergeRestoredMessages(api, cached)
+    const ids = merged.map(m => m.id)
+    expect(ids.indexOf('b_interrupt')).toBeLessThan(ids.indexOf('c3'))
+    const times = merged.map(m => m.timelineStartedAt as number)
+    for (let i = 1; i < times.length; i++) {
+      expect(times[i]).toBeGreaterThanOrEqual(times[i - 1])
+    }
+  })
+
+  it('最新未落库流式消息（时间戳最晚）排尾部', () => {
+    const api = [tmsg('a1', 'user', '问题1', 1000, 1), tmsg('a2', 'assistant', '回答1', 2000, 2)]
+    const cached = [
+      ...api,
+      tmsg('b1', 'user', '新问题', 3000),
+      tmsg('b2', 'assistant', '新回答', 4000),
+    ]
+    const merged = mergeRestoredMessages(api, cached)
+    expect(merged.map(m => m.id)).toEqual(['a1', 'a2', 'b1', 'b2'])
   })
 })

@@ -18,9 +18,11 @@ public class ConversationSummaryDto {
     private String executionPreference;
     private String kbId;
     private String modelName;
+    private String reasoningEffort;
     private String kind;
     private String workspaceId;
     private String checkoutPath;
+    private String forkedFromConvId;
 
     public static ConversationSummaryDto from(ChatConversationEntity conv) {
         return ConversationSummaryDto.builder()
@@ -31,9 +33,11 @@ public class ConversationSummaryDto {
                 .executionPreference(ExecutionMode.toStoredWire(conv.getExecutionPreference()))
                 .kbId(conv.getKbId())
                 .modelName(conv.getModelName())
+                .reasoningEffort(conv.getReasoningEffort())
                 .kind(conv.getKind())
                 .workspaceId(conv.getWorkspaceId())
                 .checkoutPath(conv.getCheckoutPath())
+                .forkedFromConvId(conv.getForkedFromConvId())
                 .build();
     }
 }

@@ -12,6 +12,7 @@ import com.sunshine.orchestrator.context.AssembledContext;
 import com.sunshine.orchestrator.context.ContextAssembler;
 import com.sunshine.orchestrator.context.SessionTurn;
 import com.sunshine.orchestrator.model.ChatMessage;
+import com.sunshine.orchestrator.model.ReasoningEffortValues;
 import com.sunshine.orchestrator.plan.ExecutionPlanStore;
 import com.sunshine.orchestrator.prompt.PromptCatalogHolder;
 import com.sunshine.orchestrator.rag.DefaultKbResolver;
@@ -72,7 +73,8 @@ public class ChatStreamContextFactory {
         String userContent = desensitizeClient.scrub(msg.getContent());
         boolean firstMessage = ConversationService.DEFAULT_TITLE.equals(conv.getTitle());
         conversationService.appendMessage(conv.getId(), "user",
-                userContent, MessageStatus.COMPLETED, preference.wireValue());
+                userContent, MessageStatus.COMPLETED, preference.wireValue(),
+                normalizeImageUrls(msg.getImageUrls()));
         ChatMessageEntity assistant = conversationService.appendMessage(
                 conv.getId(), "assistant", "", MessageStatus.STREAMING);
         conv = conversationService.autoTitleIfDefault(conv.getId(), userId, tenantId, userContent);
@@ -85,6 +87,10 @@ public class ChatStreamContextFactory {
         String modelOverride = resolveSessionModelName(msg.getModelName(), conv.getModelName());
         if (msg.getModelName() != null) {
             conversationService.updateModelName(conv.getId(), userId, tenantId, modelOverride);
+        }
+        String reasoningEffort = resolveSessionReasoningEffort(msg.getReasoningEffort(), conv.getReasoningEffort());
+        if (msg.getReasoningEffort() != null) {
+            conversationService.updateReasoningEffort(conv.getId(), userId, tenantId, reasoningEffort);
         }
         String executionQuery = userContent;
         if (!preference.allowsSkillBinding()) {
@@ -130,9 +136,31 @@ public class ChatStreamContextFactory {
                 msg.getPersonalRules(),
                 conv.getKind(),
                 modelOverride,
+                reasoningEffort,
+                msg.getImageUrls(),
                 // S-1：上轮轻 sticky seed（无新触发时继承已触发 skill / 可调度 agent）
                 conversationService.loadRoutingSeed(conv.getId()));
     }
+    /**
+     * 图片 URL 清洗：strip 空白、丢弃空项、最多保留 4 张（超过截断并告警）；
+     * null 安全，调用方无需判空。
+     */
+    private static List<String> normalizeImageUrls(List<String> imageUrls) {
+        if (imageUrls == null || imageUrls.isEmpty()) {
+            return List.of();
+        }
+        List<String> cleaned = imageUrls.stream()
+                .filter(url -> url != null && !url.strip().isEmpty())
+                .map(String::strip)
+                .toList();
+        if (cleaned.size() > 4) {
+            log.warn("[ChatStreamContextFactory] imageUrls 数量 {} 超过上限 4，截断至 4 张",
+                    imageUrls.size());
+            cleaned = cleaned.subList(0, 4);
+        }
+        return cleaned;
+    }
+
     /**
      * 中断感知（方案 A · 五层 spec §5.5.7 v16）：INTERRUPTED 的 assistant 消息折叠为显式中断注记，
      * 使后续轮次从 Near 中感知「上一轮被中断」；正文非空时连同已生成部分一起注入（信息不丢），
@@ -176,6 +204,16 @@ public class ChatStreamContextFactory {
             return StringUtils.hasText(requestModelName) ? requestModelName.strip() : null;
         }
         return StringUtils.hasText(storedModelName) ? storedModelName.strip() : null;
+    }
+
+    /** 请求显式传 reasoningEffort（含空串清除）优先；否则沿用会话已存值；非法值视为清除 */
+    private static String resolveSessionReasoningEffort(String requestEffort, String storedEffort) {
+        String fromRequest = requestEffort != null && StringUtils.hasText(requestEffort)
+                ? requestEffort.strip() : null;
+        String effort = fromRequest != null ? fromRequest
+                : (StringUtils.hasText(storedEffort) ? storedEffort.strip() : null);
+        boolean valid = effort == null || ReasoningEffortValues.ALL.contains(effort);
+        return valid ? effort : null;
     }
 
     public ChatResumePreparation buildResumePreparation(ChatMessage msg, String userId, String tenantId) {
@@ -269,6 +307,7 @@ public class ChatStreamContextFactory {
                 kbId,
                 conv.getKind(),
                 conv.getModelName(),
+                conv.getReasoningEffort(),
                 // S-0：续跑复用该消息已存 RoutingResult（不重跑收集、不重触发决策）
                 new RoutingSeed(csvToList(assistant.getRoutingSkillIds()), csvToList(assistant.getRoutingAgentIds())));
     }

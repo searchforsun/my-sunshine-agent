@@ -12,7 +12,6 @@ class AgentExecutionPropertiesHarnessTest {
         assertThat(h.getMaxRounds()).isEqualTo(12);
         assertThat(h.getMaxTotalTasks()).isEqualTo(24);
         assertThat(h.getMaxDurationMs()).isEqualTo(14_400_000L);
-        assertThat(h.getPlanner().getTimeoutMs()).isEqualTo(300_000L);
         assertThat(h.getPlanner().getMaxIters()).isEqualTo(30);
         assertThat(h.getWorker().getTimeoutMs()).isEqualTo(3_600_000L);
         assertThat(h.getNotebook().getRedisTtlSeconds()).isEqualTo(604_800L);

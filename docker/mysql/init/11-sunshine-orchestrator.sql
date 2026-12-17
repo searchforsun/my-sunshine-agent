@@ -6,7 +6,7 @@ CREATE TABLE chat_conversation (
     id          VARCHAR(64)  NOT NULL PRIMARY KEY,
     user_id     VARCHAR(64)  NOT NULL,
     tenant_id   VARCHAR(64)  NOT NULL DEFAULT 'default',
-    title       VARCHAR(128) NOT NULL DEFAULT '新对话',
+    title       VARCHAR(512) NOT NULL DEFAULT '新对话',
     created_at  DATETIME(3)  NOT NULL,
     updated_at  DATETIME(3)  NOT NULL,
     execution_preference VARCHAR(32) NULL COMMENT 'fast|pro|workflow',
@@ -15,6 +15,10 @@ CREATE TABLE chat_conversation (
     workspace_id  VARCHAR(64)  NULL COMMENT 'kind=task 时必填',
     checkout_path VARCHAR(256) NULL COMMENT '用户选定的 checkout',
     model_name  VARCHAR(128) NULL COMMENT '会话绑定模型（注册表 model_name；空则走 chat/default scene）',
+    reasoning_effort VARCHAR(16) NULL COMMENT '会话思考深度（minimal|low|medium|high；空则用注册表 request_extras 缺省）',
+    forked_from_conv_id VARCHAR(64) NULL COMMENT '分叉源会话 id（信息性，无外键；父会话删除不影响分支）',
+    forked_from_msg_id  VARCHAR(64) NULL COMMENT '分叉点源消息 id',
+    INDEX idx_conv_fork (forked_from_conv_id),
     INDEX idx_user_tenant_updated (user_id, tenant_id, updated_at)
 );
 
@@ -25,6 +29,7 @@ CREATE TABLE chat_message (
     seq              INT          NOT NULL,
     role             VARCHAR(16)  NOT NULL,
     content          MEDIUMTEXT   NOT NULL,
+    image_urls_json  TEXT         NULL COMMENT '图片 URL JSON 数组（≤4 张，仅回显）',
     reasoning        MEDIUMTEXT   NULL,
     steps            MEDIUMTEXT   NULL,
     content_blocks   MEDIUMTEXT   NULL COMMENT 'ReAct 正文分段 JSON',
@@ -40,9 +45,11 @@ CREATE TABLE chat_message (
     created_at       DATETIME(3)  NOT NULL,
     updated_at       DATETIME(3)  NOT NULL,
     execution_preference VARCHAR(32) NULL COMMENT 'user 消息发送时 executionPreference',
+    origin_msg_id    VARCHAR(64)  NULL COMMENT '分支拷贝行的源消息 id；本会话原生消息为 NULL',
     UNIQUE KEY uk_conv_seq (conversation_id, seq),
     INDEX idx_conv_created (conversation_id, created_at),
     INDEX idx_msg_execution_plan (execution_plan_id),
+    INDEX idx_msg_origin (origin_msg_id),
     CONSTRAINT fk_msg_conv FOREIGN KEY (conversation_id) REFERENCES chat_conversation(id) ON DELETE CASCADE
 );
 
@@ -247,3 +254,12 @@ CREATE TABLE tenant_quota (
     updated_at        DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     UNIQUE KEY uk_tenant_quota (tenant_id)
 );
+
+-- 增量（存量库）：会话与任务分叉（2026-09-18 conversation-task-fork）
+-- ALTER TABLE chat_conversation
+--     ADD COLUMN forked_from_conv_id VARCHAR(64) NULL COMMENT '分叉源会话 id（信息性，无外键）',
+--     ADD COLUMN forked_from_msg_id  VARCHAR(64) NULL COMMENT '分叉点源消息 id',
+--     ADD INDEX idx_conv_fork (forked_from_conv_id);
+-- ALTER TABLE chat_message
+--     ADD COLUMN origin_msg_id VARCHAR(64) NULL COMMENT '分支拷贝行的源消息 id',
+--     ADD INDEX idx_msg_origin (origin_msg_id);

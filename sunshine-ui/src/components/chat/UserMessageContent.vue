@@ -6,6 +6,8 @@ import type { AgentCatalogIndexEntry } from '../../api/agents'
 import type { WorkflowCatalogEntry } from '../../api/workflows'
 import type { ExecutionMode } from '../../api/executionModes'
 import { allowsForPreference, segmentChatMentions } from '../../utils/chatMention'
+import { toMinioDisplayUrl } from '../../api/chatImages'
+import ImgSrcLightbox from './ImgSrcLightbox.vue'
 
 const props = defineProps<{
   content: string
@@ -13,6 +15,7 @@ const props = defineProps<{
   agentCatalog?: AgentCatalogIndexEntry[]
   workflowCatalog?: WorkflowCatalogEntry[]
   executionPreference?: ExecutionMode
+  imageUrls?: string[]
 }>()
 
 const segments = computed(() =>
@@ -118,6 +121,14 @@ onBeforeUnmount(() => {
       </span>
       <span v-else>{{ content }}</span>
     </div>
+    <div v-if="imageUrls?.length" class="msg-images">
+      <img-src-lightbox
+        v-for="(u, i) in imageUrls" :key="i" :src="toMinioDisplayUrl(u)"
+        :raw-url="u"
+        :width="96" :height="96"
+        class="msg-image-thumb"
+      />
+    </div>
   </div>
 </template>
 
@@ -163,5 +174,17 @@ onBeforeUnmount(() => {
 
 .user-message-content {
   display: inline;
+}
+
+.msg-images {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+.msg-image-thumb {
+  border-radius: 6px;
+  overflow: hidden;
 }
 </style>
