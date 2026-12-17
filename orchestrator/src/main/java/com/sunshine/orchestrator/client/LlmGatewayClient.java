@@ -92,18 +92,11 @@ public class LlmGatewayClient {
         return complete(systemPrompt, userContent, CALL_SITE_SUMMARIZE);
     }
 
-    /** 非流式补全 — 内部用途，显式指定调用点（phase5 5.3）。 */
-    public String complete(String systemPrompt, String userContent, String callSite) {
-        ResolvedModelScene resolved = modelSceneResolver.resolve(ModelSceneKey.DEFAULT.key(), null);
-        return complete(resolved.effectiveModel(), resolved.fallbackModel(),
-                systemPrompt, userContent, callSite);
-    }
-
     /** 非流式补全 — 内部用途，显式指定调用点（phase5 5.3）；场景 extras 兜底注入 */
     public String complete(String systemPrompt, String userContent, String callSite) {
         ResolvedModelScene resolved = modelSceneResolver.resolve(ModelSceneKey.DEFAULT.key(), null);
         return completeMessages(resolved.effectiveModel(), resolved.fallbackModel(), null,
-                buildSimpleMessages(systemPrompt, userContent), callSite, resolved.extras());
+                buildSimpleMessages(systemPrompt, userContent), callSite, resolved.extras()).contentOrEmpty();
     }
 
     /** 非流式补全 — 显式调用点 + 会话所选模型（title 等有会话上下文的辅助调用）；场景 extras 兜底注入 */
@@ -111,7 +104,7 @@ public class LlmGatewayClient {
             String systemPrompt, String userContent, String callSite, String sessionModel) {
         ResolvedModelScene resolved = modelSceneResolver.resolve(ModelSceneKey.TITLE.key(), null, sessionModel);
         return completeMessages(resolved.effectiveModel(), resolved.fallbackModel(), sessionModel,
-                buildSimpleMessages(systemPrompt, userContent), callSite, resolved.extras());
+                buildSimpleMessages(systemPrompt, userContent), callSite, resolved.extras()).contentOrEmpty();
     }
 
     private static List<Map<String, Object>> buildSimpleMessages(String systemPrompt, String userContent) {
