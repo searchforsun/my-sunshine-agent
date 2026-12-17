@@ -20,6 +20,7 @@ services:
     container_name: smt-mysql
     restart: unless-stopped
     environment:
+      LANG: C.UTF-8
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root123}
       TZ: Asia/Shanghai
       DOCKER_HOST_IP: ${DOCKER_HOST_IP:-localhost}
